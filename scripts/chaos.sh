@@ -12,10 +12,15 @@
 #                        expect: feature "degraded" (1 up, 1 down), requests keep working
 #                        (gateway sends to the other copy), restart brings it back to "ok"
 #   kill-patients-primary
-#                        kill the patients PRIMARY database (the replica stays)
+#                        kill the patients PRIMARY database (the 2 replicas stay)
 #                        expect: patient_registration "degraded" (not down); search, charts
 #                        still 200 (replica reads); registration 5xx; k6 server_errors rises a
 #                        little (registrations only); back to "ok" after start
+#   kill-patients-replica
+#                        kill ONE of the 2 synchronous replicas of patients-db
+#                        expect: nothing visible. Registrations still commit (ANY 1: the
+#                        primary waits for the replica that's left), 0 extra 5xx; the
+#                        primary shows 1 sync standby; after start the replica catches up
 #   stop-kafka           stop the event bus
 #                        expect: every write still succeeds (transactional outbox: the event
 #                        waits in the service's own database); outbox_unpublished_events grows;
@@ -34,6 +39,13 @@ cd "$(dirname "$0")/.."
 GATEWAY=${GATEWAY:-http://localhost:3000}
 PROM=${PROM:-http://localhost:9090}
 HOLD=${HOLD:-180}
+
+# Which replicas the patients primary is streaming to, and whether they count for sync commits.
+sync_standbys() {
+  echo "--- $(date +%T) patients-db replicas (application_name, state, sync_state, replay lag):"
+  docker compose exec -T patients-db psql -U patients -d patients -Atc \
+    "SELECT application_name, state, sync_state, coalesce(replay_lag::text, '-') FROM pg_stat_replication ORDER BY 1" || true
+}
 
 status() {
   echo "--- $(date +%T) /status features:"
@@ -87,6 +99,18 @@ case "${1:-}" in
     docker compose start patients-db
     watch_for 90
     ;;
+  kill-patients-replica)
+    status
+    sync_standbys
+    echo ">>> killing patients-db-replica (patients_replica_1); patients_replica_2 must carry the commits"
+    docker compose kill patients-db-replica
+    watch_for "$HOLD" "$ERRORS"
+    sync_standbys
+    echo ">>> starting patients-db-replica again: it must catch up and be listed again"
+    docker compose start patients-db-replica
+    watch_for 60
+    sync_standbys
+    ;;
   stop-kafka)
     status
     echo ">>> stopping kafka"
@@ -115,7 +139,7 @@ case "${1:-}" in
     watch_for 60 'sum(rate(access_cache_lookups_total[1m])) by (result)'
     ;;
   *)
-    sed -n '2,32p' "$0"
+    sed -n '2,35p' "$0"
     exit 1
     ;;
 esac

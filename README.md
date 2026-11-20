@@ -25,7 +25,8 @@ flowchart LR
   DO --> OCR[documents-ocr-worker]
   ID & PA & CL & ME & AD & DO & RE & LI <-->|events| K[(Kafka)]
   ID & PA & CL & ME & AD & DO & RE & LI --> AU[audit]
-  PA --> PDB[(patients-db primary)] -.streaming.-> PR[(replica)]
+  PA --> PDB[(patients-db primary)] ==sync==> PR1[(replica 1)]
+  PDB ==sync==> PR2[(replica 2)]
   CL & ME & AD & DO & RE & LI & ID --> PGB[PgBouncer] --> PG[(postgres, one DB each)]
 ```
 
@@ -84,12 +85,54 @@ stateDiagram-v2
 - Every read of a patient is audited, and the audit service is append-only.
 - Downtime PDFs are AES-256 password-protected. Documents live in S3 with SSE-KMS.
 
+## Patient data: synchronous replication
+
+Patient records are the one thing the hospital can't lose, so the patients database runs as a **primary + 2 replicas with synchronous replication**. When the patients service saves something, the primary **does not answer "saved" until at least one replica confirms it has written the change to its own disk**. If the primary's disk dies one second later, the change is still on a replica.
+
+```mermaid
+sequenceDiagram
+  participant S as patients service
+  participant P as patients-db (primary)
+  participant R1 as replica 1
+  participant R2 as replica 2
+  S->>P: INSERT patient, COMMIT
+  P->>P: write WAL to own disk
+  par stream the change to both replicas
+    P->>R1: WAL
+    P->>R2: WAL
+  end
+  R1-->>P: flushed to disk
+  Note over P: ANY 1 of 2 confirmed, the commit is safe on 2 machines
+  P-->>S: COMMIT ok
+  R2-->>P: flushed to disk (later, not waited for)
+```
+
+**What was done (2026-11-20):**
+- A **second replica** (`patients-db-replica-2`) with its own volume. Each replica reports a name to the primary (`patients_replica_1`, `patients_replica_2`, via `cluster_name`).
+- On the primary: `synchronous_standby_names = 'ANY 1 (patients_replica_1, patients_replica_2)'` and `synchronous_commit = on`. **ANY 1** means the primary waits for whichever replica answers first, so one replica can be down (crash, restart, upgrade) and writes keep working. **on** means "the replica flushed it to disk", the level that protects against losing the primary.
+- The settings go in with `ALTER SYSTEM` in `docker/patients-db/primary-init.sh`. If they were on the command line, the image's init step would wait forever for a replica that can't connect yet.
+- The patients service now spreads its replica reads (search, lists) over **both** replicas. Reads right after a write and every write still go to the primary.
+- New chaos test: `./scripts/chaos.sh kill-patients-replica` kills one replica during the load test. Expected: no errors, and `pg_stat_replication` on the primary shows the other replica as `quorum`, then both again after the restart.
+
+**The trade-off:** every patient write now waits one extra network round trip to the nearest replica, well under a millisecond on the same host. If **both** replicas are down, writes wait until one is back rather than being accepted unprotected. In production, Patroni (`synchronous_mode: true`) would also do automatic failover, only to a replica that was in sync. Locally there is no automatic failover.
+
+Check it on a running stack:
+
+```bash
+docker compose exec patients-db psql -U patients -d patients -c \
+  "SELECT application_name, state, sync_state FROM pg_stat_replication"
+#  patients_replica_1 | streaming | quorum
+#  patients_replica_2 | streaming | quorum
+```
+
 ## When things break
 
 | Failure | What staff see |
 |---|---|
 | One copy of a service dies | Nothing. The gateway sends traffic to the other copy, and `/status` shows *degraded* |
-| Patients primary DB dies | Search and charts still work from the replica (read-only). Registration fails. `patient_registration: degraded` |
+| Patients primary DB dies | Search and charts still work from the replicas (read-only). Registration fails. `patient_registration: degraded` |
+| One patients replica dies | Nothing. Writes still commit (the primary waits for the other replica), reads use the replica that's left |
+| Both patients replicas die | Patient registrations and edits **wait** until a replica is back (nothing is lost). Reads still work from the primary |
 | Kafka down | All writes work and events queue up in the outboxes, then drain when Kafka is back |
 | Identity down | No new logins. People already logged in keep working (cached public keys) |
 | Redis down | Nothing visible. The access check uses the database |
@@ -115,7 +158,7 @@ Development without Docker: `pnpm install && pnpm build`, then `pnpm dev:<app>` 
 ## Load and failure tests
 
 - `docker compose --profile load run --rm k6` runs a **45 min** test (`K6_DURATION` changes it). Doctors, nurses, reception, lab and reports all work at the same time through the gateway, with thresholds on p95/p99, 5xx, and duplicate doses (must be 0). Reports go to `load-tests/results/` and live metrics to Prometheus.
-- `./scripts/chaos.sh kill-copy clinical | kill-patients-primary | stop-kafka | stop-identity | stop-redis` runs **during** the load test. Each one breaks something, watches `/status` and Prometheus, then repairs it. The expected result is written at the top of the script.
+- `./scripts/chaos.sh kill-copy clinical | kill-patients-primary | kill-patients-replica | stop-kafka | stop-identity | stop-redis` runs **during** the load test. Each one breaks something, watches `/status` and Prometheus, then repairs it. The expected result is written at the top of the script.
 
 When you're done: `docker compose down -v --rmi all`.
 

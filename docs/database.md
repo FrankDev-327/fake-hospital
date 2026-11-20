@@ -179,7 +179,19 @@ Note (decided 2026-11-19): patient **names are plain text** so reception can do 
 
 ### As built in the patients service (2026-11-19)
 
-- Own database (`patients-db`, primary + streaming read replica), not the shared Postgres.
+- Own database (`patients-db`), not the shared Postgres. **Primary + 2 synchronous replicas** (2026-11-20): a COMMIT returns only after at least one replica has flushed it to disk (`synchronous_standby_names = 'ANY 1 (patients_replica_1, patients_replica_2)'`, `synchronous_commit = on`), so a committed patient write survives losing the primary. Reads that can be a few ms old (search, lists) go to the replicas; reads right after a write go to the primary. See docs/microservices.md "Synchronous replication for patient data".
+
+```mermaid
+flowchart LR
+  SVC[patients service<br/>2 copies] -->|writes + read-your-own-writes| P[(patients-db<br/>primary)]
+  SVC -->|search, lists| R1[(patients_replica_1)]
+  SVC -->|search, lists| R2[(patients_replica_2)]
+  P ==>|WAL stream, sync| R1
+  P ==>|WAL stream, sync| R2
+  R1 -.->|flushed to disk| P
+  R2 -.->|flushed to disk| P
+```
+
 - `patient_contacts` has no key of its own: it's encrypted with the patient's DEK (one KMS unwrap per patient covers the whole record).
 - `consents`: partial unique `(patient_id, type) WHERE revoked_at IS NULL`; revoking sets `revoked_at`, rows are never deleted.
 - Also in this database: `outbox_events`, `processed_events`, and the local access copy `access_doctor_patient` / `access_doctor_nurse` (filled from identity's `identity.access` events, see docs/microservices.md option A).

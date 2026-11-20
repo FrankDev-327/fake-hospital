@@ -190,7 +190,7 @@ services:
       retries: 20
       start_period: 10s
 
-  # ---- patients database: its own primary + a streaming read replica ----
+  # ---- patients database: its own primary + 2 synchronous streaming replicas ----
   patients-db:
     image: postgres:18-alpine
     environment:
@@ -198,7 +198,7 @@ services:
       POSTGRES_PASSWORD: patients
       POSTGRES_DB: patients
       REPLICATION_PASSWORD: replicator
-    # keep enough WAL for the replica to catch up after a short outage
+    # keep enough WAL for a replica to catch up after a short outage
     command: ["postgres", "-c", "wal_keep_size=512MB"]
     volumes:
       - patients-pgdata:/var/lib/postgresql
@@ -209,6 +209,9 @@ services:
       timeout: 3s
       retries: 10
 
+  # Two replicas, SYNCHRONOUS: a COMMIT on patients-db waits until at least one of them has
+  # the change on disk (synchronous_standby_names = ANY 1, set in primary-init.sh). One
+  # replica can be down and writes still go through; both down = writes wait for one.
   patients-db-replica:
     image: postgres:18-alpine
     user: postgres
@@ -216,8 +219,29 @@ services:
     environment:
       PRIMARY_HOST: patients-db
       PGPASSWORD: replicator
+      REPLICA_NAME: patients_replica_1
     volumes:
       - patients-replica-pgdata:/var/lib/postgresql
+      - ./docker/patients-db/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+    depends_on:
+      - patients-db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patients -d patients"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: on-failure
+
+  patients-db-replica-2:
+    image: postgres:18-alpine
+    user: postgres
+    entrypoint: ["/bin/sh", "/replica-entrypoint.sh"]
+    environment:
+      PRIMARY_HOST: patients-db
+      PGPASSWORD: replicator
+      REPLICA_NAME: patients_replica_2
+    volumes:
+      - patients-replica-2-pgdata:/var/lib/postgresql
       - ./docker/patients-db/replica-entrypoint.sh:/replica-entrypoint.sh:ro
     depends_on:
       - patients-db
@@ -243,7 +267,7 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
       OTEL_SERVICE_NAME: patients
       <<: [*patients-db, *kafka, *aws, *redis]
-      DATABASE_REPLICA_URLS: postgresql://patients:patients@patients-db-replica:5432/patients
+      DATABASE_REPLICA_URLS: postgresql://patients:patients@patients-db-replica:5432/patients,postgresql://patients:patients@patients-db-replica-2:5432/patients
       PORT: 3000
       JWKS_URL: http://identity:3000/.well-known/jwks.json
       KMS_KEY_ID: alias/fake-hospital-patients
@@ -258,6 +282,7 @@ services:
     depends_on:
       - patients-db
       - patients-db-replica
+      - patients-db-replica-2
       - floci
       - kafka
       - identity
@@ -650,3 +675,4 @@ volumes:
   kms-bootstrap:
   patients-pgdata:
   patients-replica-pgdata:
+  patients-replica-2-pgdata:

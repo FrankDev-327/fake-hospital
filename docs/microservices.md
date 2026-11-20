@@ -68,7 +68,7 @@ flowchart LR
 | a service another one depends on is down | events through Kafka using the **outbox pattern** (the event is saved in the same transaction as the data, then published). If medication is down, clinical keeps working and medication catches up afterwards |
 | a direct call hangs | timeouts + retries with backoff + **circuit breaker** on every service-to-service call |
 | identity (login) goes down | each service checks login tokens itself with identity's public key (JWKS, cached), so doctors can still work. Only new logins and token refresh stop |
-| Postgres primary dies | primary + replica, automatic failover (Patroni or a managed DB later; locally just one) |
+| Postgres primary dies | primary + 2 synchronous replicas for `patients` (no committed write lost), automatic failover (Patroni or a managed DB later; locally no automatic failover) |
 | the whole system is down | **read-only downtime view**: a periodic snapshot of each ward's active patients (meds, allergies, last vitals) somewhere else, so it survives the main outage |
 | staff don't know what's broken | gateway exposes service status, frontend shows a "degraded" banner per feature |
 | deploys | rolling deploys, migrations always backwards compatible (expand → migrate → contract), so no downtime on release |
@@ -132,6 +132,16 @@ Rough numbers for a very big hospital (KBC Zagreb size): ~1,800 beds, a few thou
 **DB zero downtime:** primary + streaming replica with automatic failover (Patroni in production), read-heavy screens can read from the replica, expand/contract migrations so no table lock freezes a deploy. DB per service, so one bad DB only hurts one service.
 
 **Read replicas (decided 2026-11-19):** for read-heavy services (`patients`, `clinical`) the primary takes writes and 1+ replicas take reads, using TypeORM's `replication: { master, slaves }` config. Replicas are a few ms behind, so: right after a write, read from the primary (read-your-own-writes, e.g. reception registers a patient and opens them straight away), and safety reads (allergies at prescribing) always go to the primary. Replicas help with many reads, not with table size (that's partitions/archiving) or many writes. Locally: one replica for `patients` to show it.
+
+**Synchronous replication for patient data (decided 2026-11-20):** patient data can't be lost, so `patients-db` now has **2 replicas** and replication is **synchronous**: a `COMMIT` only returns to the service once at least one replica has the change flushed to its disk.
+
+- Settings (primary): `synchronous_standby_names = 'ANY 1 (patients_replica_1, patients_replica_2)'`, `synchronous_commit = on`. Each replica reports its name through `cluster_name` (compose `REPLICA_NAME`). Set with `ALTER SYSTEM` in `docker/patients-db/primary-init.sh`, not on the command line, because the image's init scripts run on a temporary server with the same options and would wait forever for a replica that can't connect yet.
+- **Why `ANY 1` of 2 and not 1 of 1:** with a single sync replica, that replica going down blocks every write. With `ANY 1` the primary waits for whichever replica answers first, so one replica can die or restart and nothing is visible.
+- **Why `on` (remote flush) and not `remote_apply`:** `on` guarantees the data survives losing the primary, which is the goal. `remote_apply` would also make replica reads see the write immediately, but every commit would wait for the replay too. Read-your-own-writes is already handled in the app (read the primary right after a write).
+- **Cost:** every patients write pays one network round trip to the nearest replica (well under 1 ms on the same host or rack). Reads are unchanged and are now spread over 2 replicas.
+- **Both replicas down:** writes **wait** (they don't fail and they aren't lost) until one replica is back. Reads keep working from the primary. A request that times out meanwhile is already committed on the primary and gets replicated once a replica returns. Postgres then warns "canceled wait for synchronous replication".
+- **Failover:** in production, Patroni with `synchronous_mode: true` only promotes a replica that was in sync, so no committed patient write is lost when the primary dies. Locally there is no automatic failover; the setup shows the commit guarantee and the chaos test `kill-patients-replica`.
+- Other databases (the shared Postgres behind PgBouncer) stay as they are for now. The same pattern applies to them in production, clinical first.
 
 **Proof:** k6 in slice 10, e.g. ~1,000 virtual users charting while a big report runs, p95 must stay under target.
 
