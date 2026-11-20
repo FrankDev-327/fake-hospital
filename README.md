@@ -53,7 +53,7 @@ sequenceDiagram
   participant DB as service DB
   participant K as Kafka
   participant C as consumer
-  S->>DB: BEGIN; write row; insert outbox_event; COMMIT
+  S->>DB: BEGIN, write row, insert outbox_event, COMMIT
   loop relay (advisory lock, one copy)
     DB-->>K: publish unpublished events (idempotent producer)
   end

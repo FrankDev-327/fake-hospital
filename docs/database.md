@@ -88,7 +88,7 @@ erDiagram
         assignment_kind kind "primary|shared"
         text reason
         timestamptz starts_at
-        timestamptz ends_at "null = active; shared must have one"
+        timestamptz ends_at "null = active, shared must have one"
         uuid assigned_by FK
         timestamptz created_at
     }
