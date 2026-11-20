@@ -1,0 +1,30 @@
+# Tempo stores traces. Finished blocks go to S3 (Floci); the write-ahead log stays on disk.
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+storage:
+  trace:
+    backend: s3
+    wal:
+      path: /var/tempo/wal
+    s3:
+      bucket: tempo-traces            # created by docker/floci/init/ready.d/03-s3.sh
+      endpoint: floci:4566
+      region: eu-central-1
+      access_key: test                # Floci accepts any non-empty credentials
+      secret_key: test
+      insecure: true
+      forcepathstyle: true
+
+compactor:
+  compaction:
+    block_retention: 24h

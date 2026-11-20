@@ -1,0 +1,47 @@
+{
+  "name": "@hospital/admissions",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node --import @hospital/telemetry dist/src/main.js",
+    "migration:create": "typeorm migration:create",
+    "migration:run": "pnpm build && typeorm migration:run -d dist/orm.js",
+    "migration:revert": "pnpm build && typeorm migration:revert -d dist/orm.js",
+    "migration:show": "pnpm build && typeorm migration:show -d dist/orm.js",
+    "migration:check": "pnpm build && typeorm migration:generate -d dist/orm.js --check --dryrun src/database/migrations/DriftCheck",
+    "dev:tsc": "tsc -w -p tsconfig.json --preserveWatchOutput",
+    "dev:run": "node --watch dist/src/main.js"
+  },
+  "dependencies": {
+    "@hospital/access": "workspace:*",
+    "@hospital/audit-client": "workspace:*",
+    "@hospital/auth": "workspace:*",
+    "@hospital/contracts": "workspace:*",
+    "@hospital/db": "workspace:*",
+    "@hospital/events": "workspace:*",
+    "@hospital/health": "workspace:*",
+    "@hospital/http": "workspace:*",
+    "@hospital/logging": "workspace:*",
+    "@hospital/metrics": "workspace:*",
+    "@hospital/telemetry": "workspace:*",
+    "@nestjs/common": "^12.0.1",
+    "@nestjs/core": "^12.0.1",
+    "@nestjs/platform-express": "^12.0.1",
+    "@nestjs/typeorm": "^12.0.3",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "typeorm": "^1.1.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/pg": "^8.23.1"
+  }
+}

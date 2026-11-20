@@ -1,0 +1,11 @@
+apiVersion: 1
+
+# Every JSON file in /var/lib/grafana/dashboards is loaded as a dashboard.
+providers:
+  - name: fake-hospital
+    folder: fake-hospital
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

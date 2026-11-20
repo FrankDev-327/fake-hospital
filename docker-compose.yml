@@ -1,0 +1,652 @@
+# Local development: one Postgres server (a database + user per service, see docker/postgres/init.sql),
+# Kafka, the gateway, and per service a migration runner + the app.
+# Everything is reached through the gateway on :3000 (e.g. GET /api/identity/health/ready).
+
+x-identity-db: &identity-db
+  DATABASE_URL: postgresql://identity:identity@postgres:5432/identity
+
+x-audit-db: &audit-db
+  DATABASE_URL: postgresql://audit:audit@postgres:5432/audit
+
+x-patients-db: &patients-db
+  DATABASE_URL: postgresql://patients:patients@patients-db:5432/patients
+
+x-clinical-db: &clinical-db
+  DATABASE_URL: postgresql://clinical:clinical@postgres:5432/clinical
+
+x-medication-db: &medication-db
+  DATABASE_URL: postgresql://medication:medication@postgres:5432/medication
+
+x-documents-db: &documents-db
+  DATABASE_URL: postgresql://documents:documents@postgres:5432/documents
+
+x-admissions-db: &admissions-db
+  DATABASE_URL: postgresql://admissions:admissions@postgres:5432/admissions
+
+x-reporting-db: &reporting-db
+  DATABASE_URL: postgresql://reporting:reporting@postgres:5432/reporting
+
+x-live-db: &live-db
+  DATABASE_URL: postgresql://live:live@postgres:5432/live
+
+# Redis: cache for the access check (optional: services fall back to the database)
+x-redis: &redis
+  REDIS_URL: redis://redis:6379
+
+x-kafka: &kafka
+  KAFKA_BROKERS: kafka:9092
+
+# Floci accepts any credentials, but the AWS SDK refuses to sign without some.
+x-aws: &aws
+  AWS_REGION: eu-central-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql   # Postgres 18 images keep data under this path
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # PgBouncer: connection pooling for the shared Postgres (see docker/pgbouncer/pgbouncer.ini).
+  # Apps connect here (6432); migrations go straight to postgres:5432.
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p1
+    volumes:
+      - ./docker/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./docker/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  # Cache for the access check. Not a source of truth: if it's down, services use the database.
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Single-node Kafka in KRaft mode (no ZooKeeper).
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # ---- gateway: the only entry point ----
+  gateway:
+    build: { context: ., target: api, args: { APP: gateway } }
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: gateway
+      PORT: 3000
+      # the service name resolves to every copy of it; the gateway round-robins between them
+      UPSTREAMS: identity=http://identity:3000,patients=http://patients:3000,clinical=http://clinical:3000,medication=http://medication:3000,admissions=http://admissions:3000,documents=http://documents:3000,reporting=http://reporting:3000,live=http://live:3000
+    ports:
+      - "${GATEWAY_PORT:-3000}:3000"
+    depends_on:
+      - identity
+      - patients
+      - clinical
+      - medication
+      - admissions
+      - documents
+      - reporting
+      - live
+    restart: on-failure
+
+  # ---- identity ----
+  identity-migrate:
+    build: { context: ., target: migrate, args: { APP: identity } }
+    environment:
+      <<: *identity-db
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  identity:
+    build: { context: ., target: api, args: { APP: identity } }
+    environment:
+      # through PgBouncer (overrides the direct URL from the anchor)
+      DATABASE_URL: postgresql://identity:identity@pgbouncer:6432/identity
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: identity
+      <<: [*identity-db, *kafka]
+      PORT: 3000
+      # from the .env file next to this one (see .env.example)
+      JWT_PRIVATE_KEY_B64: ${JWT_PRIVATE_KEY_B64:?set it in .env, see .env.example}
+    # 2 copies: no host port (they would clash), reach them through the gateway
+    deploy:
+      replicas: 2
+    depends_on:
+      - postgres
+      - kafka
+      - identity-migrate
+    restart: on-failure
+
+  # Local AWS: KMS, SES (sent mails at http://localhost:4566/_aws/ses) and S3 (documents bucket). The init hook creates one KMS key per service and the wrapped
+  # blind index keys in the kms-bootstrap volume (see docker/floci/init/ready.d/01-kms.sh).
+  # The kms-bootstrap volume starts owned by root; Floci's init hook runs as uid 1001 and must
+  # write the wrapped blind-index keys there (else "Permission denied" and Floci stops).
+  # Services only read those files (0444), so the folder stays 0755.
+  kms-bootstrap-init:
+    image: alpine:3.22
+    command: ["sh", "-c", "chown 1001:0 /bootstrap && chmod 0755 /bootstrap"]
+    volumes:
+      - kms-bootstrap:/bootstrap
+
+  floci:
+    image: floci/floci:2.4.0-compat     # -compat includes the AWS CLI the init hook uses
+    environment:
+      AWS_DEFAULT_REGION: eu-central-1
+      FLOCI_STORAGE_MODE: hybrid        # in memory, flushed to the volume every 5 s
+      # default 30 s: too short when the whole stack starts at once (the KMS hook timed out)
+      FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "180"
+      SES_SENDER: notifications@fake-hospital.local   # verified by ready.d/02-ses-sender.sh
+    volumes:
+      - ./docker/floci/init:/etc/floci/init:ro
+      - flocidata:/app/data
+      - kms-bootstrap:/bootstrap
+    ports:
+      - "4566:4566"
+    depends_on:
+      - kms-bootstrap-init
+    healthcheck:
+      # the image's own check says healthy while init hooks still run; /_floci/init doesn't
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4566 && printf 'GET /_floci/init HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"ready\":true' <&3"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  # ---- patients database: its own primary + a streaming read replica ----
+  patients-db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: patients
+      POSTGRES_PASSWORD: patients
+      POSTGRES_DB: patients
+      REPLICATION_PASSWORD: replicator
+    # keep enough WAL for the replica to catch up after a short outage
+    command: ["postgres", "-c", "wal_keep_size=512MB"]
+    volumes:
+      - patients-pgdata:/var/lib/postgresql
+      - ./docker/patients-db/primary-init.sh:/docker-entrypoint-initdb.d/primary-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patients -d patients"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  patients-db-replica:
+    image: postgres:18-alpine
+    user: postgres
+    entrypoint: ["/bin/sh", "/replica-entrypoint.sh"]
+    environment:
+      PRIMARY_HOST: patients-db
+      PGPASSWORD: replicator
+    volumes:
+      - patients-replica-pgdata:/var/lib/postgresql
+      - ./docker/patients-db/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+    depends_on:
+      - patients-db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patients -d patients"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: on-failure
+
+  # ---- patients ----
+  patients-migrate:
+    build: { context: ., target: migrate, args: { APP: patients } }
+    environment:
+      <<: *patients-db
+    depends_on:
+      - patients-db
+    restart: on-failure
+
+  patients:
+    build: { context: ., target: api, args: { APP: patients } }
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: patients
+      <<: [*patients-db, *kafka, *aws, *redis]
+      DATABASE_REPLICA_URLS: postgresql://patients:patients@patients-db-replica:5432/patients
+      PORT: 3000
+      JWKS_URL: http://identity:3000/.well-known/jwks.json
+      KMS_KEY_ID: alias/fake-hospital-patients
+      KMS_ENDPOINT: http://floci:4566
+      BLIND_INDEX_KEY_ENC_FILE: /run/keys/patients-blind-index.b64
+      # who may call internal routes (email intake asks 'whose email is this?')
+      INTERNAL_TOKENS: documents=${DOCUMENTS_SERVICE_TOKEN:?set it in .env}
+    volumes:
+      - kms-bootstrap:/run/keys:ro
+    deploy:
+      replicas: 2
+    depends_on:
+      - patients-db
+      - patients-db-replica
+      - floci
+      - kafka
+      - identity
+      - patients-migrate
+    restart: on-failure
+
+  # ---- clinical ----
+  clinical-migrate:
+    build: { context: ., target: migrate, args: { APP: clinical } }
+    environment:
+      <<: *clinical-db
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  clinical:
+    build: { context: ., target: api, args: { APP: clinical } }
+    environment:
+      # through PgBouncer (overrides the direct URL from the anchor)
+      DATABASE_URL: postgresql://clinical:clinical@pgbouncer:6432/clinical
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: clinical
+      <<: [*clinical-db, *kafka, *aws, *redis]
+      PORT: 3000
+      JWKS_URL: http://identity:3000/.well-known/jwks.json
+      # downtime snapshot: documents reads through internal routes
+      INTERNAL_TOKENS: documents=${DOCUMENTS_SERVICE_TOKEN:?set it in .env}
+      KMS_KEY_ID: alias/fake-hospital-clinical
+      KMS_ENDPOINT: http://floci:4566
+      BLIND_INDEX_KEY_ENC_FILE: /run/keys/clinical-blind-index.b64
+    volumes:
+      - kms-bootstrap:/run/keys:ro
+    deploy:
+      replicas: 2
+    depends_on:
+      - postgres
+      - floci
+      - kafka
+      - identity
+      - clinical-migrate
+    restart: on-failure
+
+  # ---- medication ----
+  medication-migrate:
+    build: { context: ., target: migrate, args: { APP: medication } }
+    environment:
+      <<: *medication-db
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  medication:
+    build: { context: ., target: api, args: { APP: medication } }
+    environment:
+      # through PgBouncer (overrides the direct URL from the anchor)
+      DATABASE_URL: postgresql://medication:medication@pgbouncer:6432/medication
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: medication
+      <<: [*medication-db, *kafka, *aws, *redis]
+      PORT: 3000
+      JWKS_URL: http://identity:3000/.well-known/jwks.json
+      # downtime snapshot: documents reads through internal routes
+      INTERNAL_TOKENS: documents=${DOCUMENTS_SERVICE_TOKEN:?set it in .env}
+      KMS_KEY_ID: alias/fake-hospital-medication
+      KMS_ENDPOINT: http://floci:4566
+      BLIND_INDEX_KEY_ENC_FILE: /run/keys/medication-blind-index.b64
+    volumes:
+      - kms-bootstrap:/run/keys:ro
+    deploy:
+      replicas: 2
+    depends_on:
+      - postgres
+      - floci
+      - kafka
+      - identity
+      - medication-migrate
+    restart: on-failure
+
+  # ---- documents: S3 uploads, PDF printing, critical lab result emails ----
+  documents-migrate:
+    build: { context: ., target: migrate, args: { APP: documents } }
+    environment:
+      <<: *documents-db
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  documents:
+    build: { context: ., target: api, args: { APP: documents } }
+    environment:
+      # through PgBouncer (overrides the direct URL from the anchor)
+      DATABASE_URL: postgresql://documents:documents@pgbouncer:6432/documents
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: documents
+      <<: [*documents-db, *kafka, *aws, *redis]
+      PORT: 3000
+      JWKS_URL: http://identity:3000/.well-known/jwks.json
+      SES_ENDPOINT: http://floci:4566
+      NOTIFY_FROM: notifications@fake-hospital.local
+      # critical results nobody acknowledged in 30 min go here (on-call inbox)
+      ESCALATION_EMAIL: oncall@fake-hospital.local
+      APP_URL: http://localhost:5173
+      S3_ENDPOINT: http://floci:4566
+      # browser upload/download links must point at a host the browser can reach
+      S3_PUBLIC_ENDPOINT: http://localhost:4566
+      DOCUMENTS_BUCKET: fake-hospital-documents
+      S3_KMS_KEY_ID: alias/fake-hospital-documents
+      # printing reads from the owners as the requesting user, on the internal network
+      IDENTITY_URL: http://identity:3000
+      PATIENTS_URL: http://patients:3000
+      CLINICAL_URL: http://clinical:3000
+      MEDICATION_URL: http://medication:3000
+      ADMISSIONS_URL: http://admissions:3000
+      HOSPITAL_NAME: Fake Hospital Zagreb
+      KMS_KEY_ID: alias/fake-hospital-documents
+      KMS_ENDPOINT: http://floci:4566
+      BLIND_INDEX_KEY_ENC_FILE: /run/keys/documents-blind-index.b64
+      SERVICE_TOKEN: ${DOCUMENTS_SERVICE_TOKEN:?set it in .env}
+      INTAKE_WEBHOOK_SECRET: ${INTAKE_WEBHOOK_SECRET:?set it in .env}
+      DOWNTIME_PDF_PASSWORD: ${DOWNTIME_PDF_PASSWORD:?set it in .env}
+      DOWNTIME_BUCKET: fake-hospital-downtime
+      # stands in for the folder synced to the wards' emergency PCs
+      DOWNTIME_DIR: /downtime
+    volumes:
+      - kms-bootstrap:/run/keys:ro
+      - downtime-snapshots:/downtime
+    deploy:
+      replicas: 2
+    depends_on:
+      - postgres
+      - floci
+      - kafka
+      - documents-migrate
+    restart: on-failure
+
+  # OCR worker for emailed documents: same image + tesseract/poppler, no HTTP, takes jobs
+  # from the document_extractions table (more copies = more OCR throughput)
+  documents-ocr-worker:
+    build: { context: ., target: worker, args: { APP: documents } }
+    environment:
+      # through PgBouncer (overrides the direct URL from the anchor)
+      DATABASE_URL: postgresql://documents:documents@pgbouncer:6432/documents
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: documents-ocr-worker
+      <<: [*documents-db, *aws]
+      S3_ENDPOINT: http://floci:4566
+      DOCUMENTS_BUCKET: fake-hospital-documents
+      KMS_KEY_ID: alias/fake-hospital-documents
+      KMS_ENDPOINT: http://floci:4566
+      BLIND_INDEX_KEY_ENC_FILE: /run/keys/documents-blind-index.b64
+    volumes:
+      - kms-bootstrap:/run/keys:ro
+    depends_on:
+      - postgres
+      - floci
+      - documents-migrate
+    restart: on-failure
+
+  # ---- admissions (wards, beds, admissions, discharge saga orchestrator) ----
+  admissions-migrate:
+    build: { context: ., target: migrate, args: { APP: admissions } }
+    environment:
+      <<: *admissions-db
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  admissions:
+    build: { context: ., target: api, args: { APP: admissions } }
+    environment:
+      # through PgBouncer (overrides the direct URL from the anchor)
+      DATABASE_URL: postgresql://admissions:admissions@pgbouncer:6432/admissions
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: admissions
+      <<: [*admissions-db, *kafka, *redis]
+      PORT: 3000
+      JWKS_URL: http://identity:3000/.well-known/jwks.json
+      # downtime snapshot: documents reads through internal routes
+      INTERNAL_TOKENS: documents=${DOCUMENTS_SERVICE_TOKEN:?set it in .env}
+    deploy:
+      replicas: 2
+    depends_on:
+      - postgres
+      - kafka
+      - identity
+      - admissions-migrate
+    restart: on-failure
+
+  # ---- reporting: read model from events (no patient data), reports never touch clinical DBs ----
+  reporting-migrate:
+    build: { context: ., target: migrate, args: { APP: reporting } }
+    environment:
+      <<: *reporting-db
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  reporting:
+    build: { context: ., target: api, args: { APP: reporting } }
+    environment:
+      # through PgBouncer (overrides the direct URL from the anchor)
+      DATABASE_URL: postgresql://reporting:reporting@pgbouncer:6432/reporting
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: reporting
+      <<: [*reporting-db, *kafka]
+      PORT: 3000
+      JWKS_URL: http://identity:3000/.well-known/jwks.json
+    depends_on:
+      - postgres
+      - kafka
+      - identity
+      - reporting-migrate
+    restart: on-failure
+
+  # ---- live: Server-Sent Events to screens ("something changed", never data) ----
+  live-migrate:
+    build: { context: ., target: migrate, args: { APP: live } }
+    environment:
+      <<: *live-db
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  live:
+    build: { context: ., target: api, args: { APP: live } }
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: live
+      <<: [*live-db, *kafka, *redis]
+      DATABASE_URL: postgresql://live:live@pgbouncer:6432/live
+      PORT: 3000
+      JWKS_URL: http://identity:3000/.well-known/jwks.json
+    deploy:
+      replicas: 2
+    depends_on:
+      - pgbouncer
+      - kafka
+      - redis
+      - identity
+      - live-migrate
+    restart: on-failure
+
+  # ---- audit ----
+  audit-migrate:
+    build: { context: ., target: migrate, args: { APP: audit } }
+    environment:
+      <<: *audit-db
+    depends_on:
+      - postgres
+    restart: on-failure
+
+  audit:
+    build: { context: ., target: api, args: { APP: audit } }
+    environment:
+      # through PgBouncer (overrides the direct URL from the anchor)
+      DATABASE_URL: postgresql://audit:audit@pgbouncer:6432/audit
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: audit
+      <<: [*audit-db, *kafka]
+      PORT: 3000
+    ports:
+      - "3002:3000"
+    depends_on:
+      - postgres
+      - kafka
+      - audit-migrate
+    restart: on-failure
+
+  # ================================================================ observability
+  # Same stack as fake-alzura. Alloy collects (metrics from every service copy, container logs,
+  # traces); Prometheus, Loki and Tempo store; Grafana shows (http://localhost:3030, admin/admin).
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  loki:
+    image: grafana/loki:3.5.0
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - lokidata:/loki
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3100/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  tempo:
+    image: grafana/tempo:2.8.1
+    command: -config.file=/etc/tempo/tempo.yml
+    volumes:
+      - ./monitoring/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempodata:/var/tempo
+    depends_on:
+      - floci
+    restart: on-failure # the traces bucket may not exist for the first seconds
+
+  alloy:
+    image: grafana/alloy:v1.11.3
+    command: run /etc/alloy/config.alloy --server.http.listen-addr=0.0.0.0:12345
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "12345:12345"
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # local demo: dashboards open without login, read-only (admin/admin still edits)
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "3030:3000"
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+
+  # Creates the first admin (does nothing if it exists). Retries until identity's DB is migrated.
+  identity-admin:
+    build: { context: ., target: api, args: { APP: identity } }
+    command: ["node", "dist/src/scripts/create-admin.js"]
+    environment:
+      <<: *identity-db
+      ADMIN_EMAIL: ${LOAD_ADMIN_EMAIL:-admin@hospital.local}
+      ADMIN_PASSWORD: ${LOAD_ADMIN_PASSWORD:?set it in .env}
+    depends_on:
+      - identity-migrate
+    restart: on-failure
+
+  # Load test (45 min). Only with the profile:
+  #   docker compose --profile load up --build -d
+  # k6 starts with the rest but waits (in its setup) until /status is all ok, then runs.
+  k6:
+    profiles: [load]
+    build: { context: ./load-tests }
+    environment:
+      API_URL: http://gateway:3000/api
+      DURATION: ${K6_DURATION:-45m}
+      LOAD_ADMIN_EMAIL: ${LOAD_ADMIN_EMAIL:-admin@hospital.local}
+      LOAD_ADMIN_PASSWORD: ${LOAD_ADMIN_PASSWORD:?set it in .env}
+      LOAD_PASSWORD: ${LOAD_PASSWORD:-Load-test-password-1}
+      K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
+      K6_PROMETHEUS_RW_TREND_STATS: p(95),p(99),avg,max
+      K6_PROMETHEUS_RW_PUSH_INTERVAL: 5s
+    # reports owned by the host user (open/delete without sudo)
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./load-tests/results:/results
+    depends_on:
+      - gateway
+      - prometheus
+      - identity-admin
+    restart: "no"
+
+volumes:
+  pgdata:
+  downtime-snapshots:
+  promdata:
+  lokidata:
+  tempodata:
+  grafanadata:
+  kafka-data:
+  flocidata:
+  kms-bootstrap:
+  patients-pgdata:
+  patients-replica-pgdata:

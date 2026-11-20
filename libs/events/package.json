@@ -1,0 +1,35 @@
+{
+  "name": "@hospital/events",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -w -p tsconfig.json --preserveWatchOutput"
+  },
+  "dependencies": {
+    "@hospital/db": "workspace:*",
+    "kafkajs": "^2.2.4",
+    "@hospital/logging": "workspace:*",
+    "@hospital/metrics": "workspace:*"
+  },
+  "peerDependencies": {
+    "@nestjs/common": "^12.0.1",
+    "typeorm": "^1.1.3"
+  },
+  "devDependencies": {
+    "@nestjs/common": "^12.0.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "typeorm": "^1.1.3"
+  }
+}

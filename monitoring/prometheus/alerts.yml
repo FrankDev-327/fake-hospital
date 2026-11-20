@@ -1,0 +1,108 @@
+# Alert rules. Grafana shows them; in a real install Alertmanager would page the on-call team.
+# "for" = how long the condition must hold, so one bad scrape doesn't wake anyone up.
+groups:
+  # ------------------------------------------------------------------ platform
+  - name: platform
+    rules:
+      - alert: ServiceCopyDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "A copy of {{ $labels.job }} is down ({{ $labels.instance }})"
+          description: "The other copies keep serving; check why this one stopped."
+
+      - alert: ServiceDown
+        expr: sum by (job) (up) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "ALL copies of {{ $labels.job }} are down"
+          description: "Its features are unavailable (degraded banner in the app)."
+
+      - alert: HighErrorRate
+        expr: |
+          sum by (service) (rate(http_request_duration_seconds_count{status_code=~"5.."}[5m]))
+            / sum by (service) (rate(http_request_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}: more than 5% of requests fail (5xx)"
+
+      - alert: SlowRequests
+        expr: |
+          histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }}: p95 latency above 1 s for 10 min"
+
+      - alert: OutboxBacklog
+        expr: outbox_oldest_unpublished_seconds > 120
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}: events not reaching Kafka for 2+ min"
+          description: "Kafka or the outbox relay is down. Data is safe in the outbox; other services see changes late."
+
+      - alert: EventHandlerErrors
+        expr: sum by (service, handler) (rate(events_consumed_total{result="error"}[5m])) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}: handler {{ $labels.handler }} keeps failing"
+          description: "Kafka retries the same event; the partition is blocked until it's fixed."
+
+  # ------------------------------------------------------------------ patient safety
+  - name: patient-safety
+    rules:
+      - alert: AllergyFeedStale
+        expr: allergy_feed_age_seconds > 90 or allergy_feed_age_seconds < 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Medication's allergy data is getting old"
+          description: "At 120 s prescribing is BLOCKED (needs an override). Check clinical, Kafka and the medication consumer."
+
+      - alert: CriticalResultUnacknowledged
+        expr: increase(critical_escalations_total{level="2"}[10m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "A critical lab result was not acknowledged for 30 minutes"
+          description: "Escalated to the on-call inbox. Find the doctor."
+
+      - alert: DischargeStuck
+        expr: increase(discharge_saga_total{outcome="timed_out"}[30m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "A discharge step got no reply for 10 min"
+          description: "The doctor can retry; check clinical / medication consumers."
+
+      - alert: OcrFailing
+        expr: increase(ocr_jobs_total{result="failed"}[1h]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Emailed documents could not be read (OCR failed 3 times)"
+
+  # ------------------------------------------------------------------ security
+  - name: security
+    rules:
+      - alert: BreakGlassSpike
+        expr: increase(break_glass_total[1h]) > 5
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 5 break-the-glass accesses in an hour"
+          description: "Review them now (admin: /api/identity/break-glass/review)."
+
+      - alert: PatientProbing
+        expr: sum by (role) (increase(patient_access_denied_total[10m])) > 50
+        labels: { severity: warning }
+        annotations:
+          summary: "Many 404s on patients someone may not see ({{ $labels.role }})"
+          description: "Could be a misconfigured screen, or someone trying patient ids. Check the audit log."
+
+      - alert: LoginFailures
+        expr: increase(logins_total{result="failed"}[5m]) > 20
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 20 failed logins in 5 minutes"

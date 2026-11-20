@@ -1,0 +1,166 @@
+// Grafana Alloy: the one collector of the stack (same design as fake-alzura). Backends only store.
+//   metrics: scrapes every copy of every service      -> remote write -> Prometheus
+//   logs:    reads this project's containers (Docker)  -> push         -> Loki
+//   traces:  receives OTLP from the services           -> OTLP         -> Tempo
+//
+// Services run with several copies (deploy.replicas): discovery.dns resolves each compose
+// service name to ALL its container IPs, so every copy is scraped, not just one.
+
+// ---------------------------------------------------------------- metrics
+
+discovery.dns "gateway" {
+  names = ["gateway"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "identity" {
+  names = ["identity"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "audit" {
+  names = ["audit"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "patients" {
+  names = ["patients"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "clinical" {
+  names = ["clinical"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "medication" {
+  names = ["medication"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "documents" {
+  names = ["documents"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "admissions" {
+  names = ["admissions"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "reporting" {
+  names = ["reporting"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "live" {
+  names = ["live"]
+  type  = "A"
+  port  = 3000
+}
+discovery.dns "documents_ocr_worker" {
+  names = ["documents-ocr-worker"]
+  type  = "A"
+  port  = 9100
+}
+
+discovery.relabel "services" {
+  targets = array.concat(discovery.dns.gateway.targets, discovery.dns.identity.targets, discovery.dns.audit.targets, discovery.dns.patients.targets, discovery.dns.clinical.targets, discovery.dns.medication.targets, discovery.dns.documents.targets, discovery.dns.admissions.targets, discovery.dns.reporting.targets, discovery.dns.live.targets, discovery.dns.documents_ocr_worker.targets)
+
+  // service label = the compose service name; instance = the copy's ip:port
+  rule {
+    source_labels = ["__meta_dns_name"]
+    target_label  = "job"
+  }
+}
+
+prometheus.scrape "services" {
+  targets         = discovery.relabel.services.output
+  metrics_path    = "/metrics"
+  scrape_interval = "15s"
+  forward_to      = [prometheus.remote_write.local.receiver]
+}
+
+prometheus.remote_write "local" {
+  endpoint {
+    url = "http://prometheus:9090/api/v1/write"
+  }
+}
+
+// ---------------------------------------------------------------- logs
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "fake-hospital"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.process.json.receiver]
+}
+
+// Our services log one JSON object per line: level becomes a label (low cardinality).
+// requestId and trace_id stay in the line (high cardinality, searched with |= "...").
+loki.process "json" {
+  stage.json {
+    expressions = { level = "level" }
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+// ---------------------------------------------------------------- traces
+
+otelcol.receiver.otlp "default" {
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+
+  output {
+    traces = [otelcol.processor.batch.default.input]
+  }
+}
+
+otelcol.processor.batch "default" {
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    endpoint = "tempo:4317"
+    tls {
+      insecure = true // plain gRPC inside the compose network
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# Prometheus only stores metrics and evaluates the alert rules. It scrapes nothing itself:
+# Alloy scrapes every service copy and pushes with remote write
+# (--web.enable-remote-write-receiver in docker-compose.yml). k6 also writes here.
+global:
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
