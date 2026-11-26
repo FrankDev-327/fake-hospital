@@ -134,11 +134,15 @@ export class ProxyService {
         if (
           HOP_BY_HOP.has(key) ||
           key === 'content-encoding' ||
-          key === 'content-length'
+          key === 'content-length' ||
+          key === 'set-cookie'
         )
           return;
         res.setHeader(key, value);
       });
+      // forEach joins several Set-Cookie headers into one comma string, which browsers misread
+      const cookies = response.headers.getSetCookie();
+      if (cookies.length) res.setHeader('set-cookie', cookies);
       res.setHeader('x-request-id', requestId);
       if (!response.body) {
         res.end();

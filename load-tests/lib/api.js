@@ -21,8 +21,9 @@ export function token(email) {
   if (s && s.expiresAt - now > 120_000) return s.access;
   let res;
   if (s) {
-    res = http.post(`${API}/identity/auth/refresh`, JSON.stringify({ refreshToken: s.refresh }), {
-      headers: JSON_HEADERS,
+    // the refresh token is an httpOnly cookie; k6's jar won't send a Secure cookie over http, so send it by hand
+    res = http.post(`${API}/identity/auth/refresh`, null, {
+      headers: { Cookie: `refresh_token=${s.refresh}` },
       tags: { name: 'auth_refresh' },
     });
   }
@@ -36,7 +37,7 @@ export function token(email) {
   const body = res.json();
   sessions[email] = {
     access: body.accessToken,
-    refresh: body.refreshToken,
+    refresh: res.cookies.refresh_token[0].value,
     expiresAt: now + body.accessTokenExpiresIn * 1000,
   };
   return body.accessToken;
