@@ -123,7 +123,7 @@ export class DowntimeSnapshotJob
       this.services.internalPost<
         {
           patientId: string;
-          firstName: string;
+          firstName: string | null;
           lastName: string;
           dateOfBirth: string;
           mrn: string;
@@ -160,7 +160,7 @@ export class DowntimeSnapshotJob
         admittedAt: a.admittedAt,
         patient: p
           ? {
-              firstName: p.firstName,
+              firstName: p.firstName ?? 'newborn',
               lastName: p.lastName,
               dateOfBirth: p.dateOfBirth,
               mrn: p.mrn,

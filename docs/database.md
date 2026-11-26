@@ -627,3 +627,16 @@ erDiagram
 - Reports (`/api/reporting/reports/...`): `occupancy` (now), `admissions` (admissions, discharges, average length of stay per ward), `appointments` (per doctor, no-show rate; a doctor only sees their own), `diagnoses` (current diagnoses per code, **counts below 5 shown as "<5"**), `critical-results` (per day and test). Periods in local time, max 366 days.
 - Rebuild: compacted topics can rebuild the read model from scratch; `clinical.lab` keeps 7 days, so older critical results would need a backfill.
 
+
+### As built: births (slice 12, 2026-11-26)
+
+- **admissions**: `wards.kind` (`general | delivery | maternity | nursery | nicu`, CHECK).
+  - `deliveries`: one labor. `in_labor -> delivered | cancelled`; partial unique `(mother_patient_id) WHERE status = 'in_labor'` (one labor at a time), CHECKs tie `delivered_at` / `cancelled_at + cancel_reason` to the status. FK to the mother's admission.
+  - `delivery_team (delivery_id, staff_id)`: role `doctor | nurse` (from `staff_copy`). **Append-only** (trigger `reject_append_only_change`, raw SQL in the migration).
+  - `births (baby_patient_id PK)`: the baby's patient id is made here (uuidv7) and handed to the other services; `birth_order` unique per delivery (twins A/B), `sex`, `born_at`, `primary_doctor_id`, `baby_admission_id` (unique), status `registering | ready | failed`.
+  - `birth_steps (baby_patient_id, step)`: `register_patient | grant_access | open_encounter`, `pending | done | failed | timed_out` (10 min sweep, retry endpoint).
+  - The baby's admission + bed stay are normal `admissions` / `bed_stays` rows: the unique indexes keep one baby per cot.
+- **patients**: `first_name` nullable, CHECK `first_name IS NOT NULL OR born_at_enc IS NOT NULL` (only a newborn may have no name). `born_at_enc` (AES-GCM, patient's key). `patient_relations (patient_id, related_patient_id, kind)`: kind `mother`, unique `(patient_id, kind)`, not self, both FKs to patients.
+- **identity**: `doctor_patient.kind` adds `delivery`. New `nurse_patient` (patient, nurse with role-safe FK, kind `delivery`, `ends_at` NOT NULL and after `starts_at`). Published as `nurse_patient.changed` on `identity.access`.
+- **every access copy** (patients, clinical, medication, documents, admissions, live): `access_nurse_patient`. The access rule for nurses = through a doctor OR her own active `access_nurse_patient` row.
+- **clinical**: observation types `apgar_1`, `apgar_5`, `apgar_10` (0-10, whole numbers).

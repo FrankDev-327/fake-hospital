@@ -21,6 +21,10 @@ export const OBSERVATION_UNITS = {
   height: 'cm',
   pain: '0-10',
   glucose: 'mmol/L',
+  // newborn's Apgar score at 1, 5 and 10 minutes after birth
+  apgar_1: '0-10',
+  apgar_5: '0-10',
+  apgar_10: '0-10',
 } as const;
 export type ObservationType = keyof typeof OBSERVATION_UNITS;
 export const OBSERVATION_TYPES = Object.keys(
@@ -38,7 +42,7 @@ export const OBSERVATION_TYPES = Object.keys(
 @Entity('observations')
 @Check(
   'CHK_observations_type',
-  `"type" IN ('bp', 'pulse', 'resp_rate', 'temperature', 'spo2', 'weight', 'height', 'pain', 'glucose')`,
+  `"type" IN ('bp', 'pulse', 'resp_rate', 'temperature', 'spo2', 'weight', 'height', 'pain', 'glucose', 'apgar_1', 'apgar_5', 'apgar_10')`,
 )
 @Check('CHK_observations_status', `"status" IN ('active', 'entered_in_error')`)
 @Check(

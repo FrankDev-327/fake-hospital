@@ -25,10 +25,15 @@ export type BloodType = (typeof BLOOD_TYPES)[number];
  * for exact lookups without decrypting.
  *
  * The GIN trigram index on search_name is created in the migration (raw SQL: TypeORM can't
- * declare an operator class), so it is not declared here.
+ * declare an operator class). It's declared here only by name with synchronize: false, so the
+ * drift check knows it and leaves it alone.
  */
 @Entity('patients')
 @Check('CHK_patients_sex', `"sex" IN ('female', 'male', 'other', 'unknown')`)
+@Check(
+  'CHK_patients_first_name',
+  `"first_name" IS NOT NULL OR "born_at_enc" IS NOT NULL`,
+)
 @Check(
   'CHK_patients_blood_type',
   `"blood_type" IS NULL OR "blood_type" IN ('A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', '0+', '0-')`,
@@ -37,6 +42,7 @@ export type BloodType = (typeof BLOOD_TYPES)[number];
 @Index('UQ_patients_oib_hash', ['oibHash'], { unique: true })
 @Index('UQ_patients_mbo_hash', ['mboHash'], { unique: true })
 @Index('IDX_patients_email_hash', ['emailHash'])
+@Index('IDX_patients_search_name_trgm', { synchronize: false })
 export class Patient extends MutableRow {
   /** Hospital record number: short, human readable, printed on wristbands and papers. */
   @Column({
@@ -50,8 +56,9 @@ export class Patient extends MutableRow {
   @Column('bytea')
   dekEnc: Buffer;
 
-  @Column('text')
-  firstName: string;
+  /** null only for a newborn whose parents haven't chosen a name yet (CHECK). */
+  @Column({ type: 'text', nullable: true })
+  firstName: string | null;
 
   @Column('text')
   lastName: string;
@@ -62,6 +69,10 @@ export class Patient extends MutableRow {
 
   @Column('bytea')
   dateOfBirthEnc: Buffer;
+
+  /** Exact time of birth, only for patients born here (registered by the birth saga). */
+  @Column({ type: 'bytea', nullable: true })
+  bornAtEnc: Buffer | null;
 
   @Column('text')
   sex: Sex;

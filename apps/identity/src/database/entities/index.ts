@@ -8,6 +8,7 @@ import { Department } from './department.entity.js';
 import { DoctorNurse } from './doctor-nurse.entity.js';
 import { DoctorPatient } from './doctor-patient.entity.js';
 import { KnownPatient } from './known-patient.entity.js';
+import { NursePatient } from './nurse-patient.entity.js';
 import { RefreshToken } from './refresh-token.entity.js';
 import { Staff } from './staff.entity.js';
 
@@ -18,6 +19,7 @@ export const ENTITIES = [
   RefreshToken,
   DoctorNurse,
   DoctorPatient,
+  NursePatient,
   KnownPatient,
   OutboxEvent,
   ProcessedEvent,
@@ -28,6 +30,7 @@ export {
   DoctorNurse,
   DoctorPatient,
   KnownPatient,
+  NursePatient,
   RefreshToken,
   Staff,
 };

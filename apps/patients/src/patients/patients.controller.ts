@@ -93,6 +93,17 @@ export class PatientsController {
     return this.patients.update(patientId, body, user, requestMeta(req));
   }
 
+  /** Mother of a newborn / babies of a mother. Same access as the patient itself. */
+  @Roles('receptionist', 'admin', 'doctor', 'nurse')
+  @Get(':patientId/relations')
+  async relations(
+    @Param('patientId', ParseUUIDPipe) patientId: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    await this.policy.require(user, patientId);
+    return this.patients.relations(patientId);
+  }
+
   @Roles('receptionist', 'admin', 'doctor', 'nurse')
   @Get(':patientId/contacts')
   async listContacts(

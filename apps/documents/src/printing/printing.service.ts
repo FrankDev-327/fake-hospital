@@ -358,13 +358,12 @@ export class PrintingService {
     patientId: string,
     req: Request,
   ): Promise<PatientHeader> {
-    const p = await this.services.get<PatientHeader>(
-      'patients',
-      `/patients/${patientId}`,
-      req,
-    );
+    const p = await this.services.get<
+      Omit<PatientHeader, 'firstName'> & { firstName: string | null }
+    >('patients', `/patients/${patientId}`, req);
     return {
-      firstName: p.firstName,
+      // a newborn whose parents haven't chosen a name yet
+      firstName: p.firstName ?? 'newborn',
       lastName: p.lastName,
       dateOfBirth: p.dateOfBirth,
       mrn: p.mrn,

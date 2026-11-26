@@ -8,10 +8,12 @@ import { AdmittedCopy } from './admitted-copy.entity.js';
 import { Consent } from './consent.entity.js';
 import { PatientContact } from './patient-contact.entity.js';
 import { Patient } from './patient.entity.js';
+import { PatientRelation } from './patient-relation.entity.js';
 
 export const ENTITIES = [
   Patient,
   PatientContact,
+  PatientRelation,
   Consent,
   AdmittedCopy,
   OutboxEvent,
@@ -19,4 +21,4 @@ export const ENTITIES = [
   ...ACCESS_ENTITIES,
 ];
 
-export { Consent, Patient, PatientContact };
+export { Consent, Patient, PatientContact, PatientRelation };

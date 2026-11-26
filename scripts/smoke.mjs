@@ -1,7 +1,7 @@
 // End-to-end smoke test through the gateway (first Docker run). Node 20+, no dependencies.
-//   node scripts/smoke.mjs        (API_URL, LOAD_ADMIN_EMAIL, LOAD_ADMIN_PASSWORD from env/.env)
+//   node scripts/smoke.mjs        (HOSPITAL_API_URL, LOAD_ADMIN_EMAIL, LOAD_ADMIN_PASSWORD from env/.env)
 // Prints one line per step; exit code 1 if any step failed.
-const API = process.env.API_URL ?? 'http://localhost:3000/api';
+const API = process.env.HOSPITAL_API_URL ?? 'http://localhost:3000/api';
 const PW = 'Smoke-test-password-1';
 const run = Date.now().toString(36);
 let failures = 0;
@@ -54,7 +54,9 @@ await step('department + staff', async () => {
 });
 await step('register patient + assign doctor', async () => {
   S.patient = expect(await call('receptionist1', 'POST', '/patients/patients', { firstName: 'Smoke', lastName: `Patient${run}`, dateOfBirth: '1970-05-05', sex: 'female' }), 201);
-  expect(await call('admin', 'POST', '/identity/assignments/doctor-patient', { patientId: S.patient.id, doctorId: S.doctor1.id, kind: 'primary' }), 201);
+  // identity learns about the patient from an event (well under a second): retry "unknown_patient"
+  await eventually(async () =>
+    expect(await call('admin', 'POST', '/identity/assignments/doctor-patient', { patientId: S.patient.id, doctorId: S.doctor1.id, kind: 'primary' }), 201));
 });
 const P = () => `/patients/${S.patient.id}`;
 await step('search finds the patient (pg_trgm)', () =>
@@ -81,7 +83,7 @@ await step('allergy blocks ibuprofen (409), paracetamol passes', async () => {
   const meds = async (q) => expect(await call('doctor1', 'GET', `/medication/medications?q=${q}`), 200)[0];
   const rx = (m) => ({ encounterId: S.enc.id, medicationId: m.id, doseAmount: 400, doseUnit: 'mg', route: 'oral', intervalHours: 8, acknowledgeWarnings: true });
   await eventually(async () => expect(await call('doctor1', 'POST', `/medication${P()}/prescriptions`, rx(await meds('Ibuprofen'))), 409));
-  S.rx = expect(await call('doctor1', 'POST', `/medication${P()}/prescriptions`, { ...rx(await meds('Paracetamol')), doseAmount: 500 }), 201);
+  S.rx = expect(await call('doctor1', 'POST', `/medication${P()}/prescriptions`, { ...rx(await meds('Paracetamol')), doseAmount: 500 }), 201).prescription;
 });
 await step('dose given; same tap again = same dose', async () => {
   const body = { idempotencyKey: crypto.randomUUID(), status: 'given', doseAmount: 500, doseUnit: 'mg', confirmEarlyDose: true, note: 'Smoke dose' };

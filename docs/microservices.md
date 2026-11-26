@@ -155,3 +155,15 @@ Rough numbers for a very big hospital (KBC Zagreb size): ~1,800 beds, a few thou
 - [Health system CIOs on EHR downtime resilience](https://www.pulse.bot/healthcare/podcasts/health-system-cios-say-ehr-downtime-resilience-requires-organization-wide-ownership-rehearsed-plans-da233c78-1721-4faa-ba0c-5993e2b152b4)
 - [Scaling to 50K users: resilient enterprise EHR](https://www.capminds.com/blog/scaling-to-50k-users-how-to-architect-a-resilient-enterprise-ehr/)
 - [NGINX: mission-critical patient care on Kubernetes](https://f5.com/company/blog/nginx/mission-critical-patient-care-use-case-became-kubernetes-odyssey)
+
+## 9. Births (slice 12, 2026-11-26)
+
+A second saga, orchestrated by admissions like discharge, on topic `admissions.births` keyed by the baby's patient id. Unlike discharge, its three steps don't depend on each other, so they're sent **at once**:
+
+| Step | Service | Does | Idempotent by |
+|---|---|---|---|
+| `register_patient` | patients | baby's record (no first name, no OIB), mother link, `patient.registered` | baby patient id (made by admissions) |
+| `grant_access` | identity | primary doctor + team's `delivery` access for 1 h (doctors and nurses) | existing rows per (baby, staff, kind) |
+| `open_encounter` | clinical | the baby's inpatient visit | encounter id (made by admissions) |
+
+Everything that can fail on business grounds (open delivery, free cot, active staff of the right role) is checked by admissions in the same transaction that creates the baby's admission, so no step ever has to be undone. Payloads carry ids, sex and birth time only (for a newborn the admission time already tells the birth time; patients stores it encrypted).

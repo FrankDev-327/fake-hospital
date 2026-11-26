@@ -18,7 +18,8 @@ const active = (alias: string) =>
 /**
  * THE access rule, one implementation for every service:
  *   doctor: an active doctor_patient row for (doctor, patient)
- *   nurse:  an active doctor_nurse row to a doctor who has an active doctor_patient row
+ *   nurse:  an active doctor_nurse row to a doctor who has an active doctor_patient row,
+ *           OR her own active nurse_patient row (delivery team, first hour of a newborn)
  *   other roles: no clinical access through this check (each service decides what, if
  *   anything, reception/admin/lab may see, e.g. demographics only)
  *
@@ -74,10 +75,13 @@ export class AccessService {
     }
     if (user.role === 'nurse') {
       return {
-        sql: `EXISTS (SELECT 1 FROM access_doctor_nurse adn
-                        JOIN access_doctor_patient adp ON adp.doctor_id = adn.doctor_id
-                       WHERE adn.nurse_id = ${userParam} AND adp.patient_id = ${patientIdSql}
-                         AND ${active('adn')} AND ${active('adp')})`,
+        sql: `(EXISTS (SELECT 1 FROM access_doctor_nurse adn
+                         JOIN access_doctor_patient adp ON adp.doctor_id = adn.doctor_id
+                        WHERE adn.nurse_id = ${userParam} AND adp.patient_id = ${patientIdSql}
+                          AND ${active('adn')} AND ${active('adp')})
+               OR EXISTS (SELECT 1 FROM access_nurse_patient anp
+                           WHERE anp.nurse_id = ${userParam} AND anp.patient_id = ${patientIdSql}
+                             AND ${active('anp')}))`,
         params: [user.id],
       };
     }

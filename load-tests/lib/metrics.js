@@ -18,3 +18,11 @@ export const criticalResults = new Counter('critical_results_entered');
 export const featuresNotOk = new Gauge('features_not_ok_after_load');
 /** Requests that failed with 5xx (separate from expected 409/422). */
 export const serverErrors = new Rate('server_errors');
+/** Births by result: ready / not_ready (saga didn't finish in time) / cot_occupied / ... */
+export const birthsRegistered = new Counter('births_registered');
+/** From "baby born" (POST births) until every saga step is done (record, access, visit). */
+export const birthReady = new Trend('birth_ready_duration', true);
+/** A delivery-team nurse could NOT open the newborn's chart in its first hour (must stay 0). */
+export const newbornChartDenied = new Counter('newborn_chart_denied');
+/** Labor episodes: started / cancelled (false alarm) / mother_busy (already admitted or in labor). */
+export const labors = new Counter('labors');

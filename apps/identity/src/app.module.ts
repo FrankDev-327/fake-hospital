@@ -10,6 +10,7 @@ import { MetricsModule } from '@hospital/metrics';
 import { dbdatasource } from '../orm.js';
 import { AssignmentsController } from './assignments/assignments.controller.js';
 import { AssignmentsService } from './assignments/assignments.service.js';
+import { BirthAccessHandler } from './assignments/birth-access.handler.js';
 import { BreakGlassController } from './assignments/break-glass.controller.js';
 import { KnownPatientsProjection } from './assignments/known-patients.projection.js';
 import { AuthController } from './auth/auth.controller.js';
@@ -28,7 +29,7 @@ import { StaffService } from './staff/staff.service.js';
     EventsModule.forRoot({
       serviceName: 'identity',
       publish: true,
-      consume: true, // patient.registered -> known_patients
+      consume: true, // patient.registered -> known_patients; birth saga commands
       // compacted: a new service can rebuild who-sees-whom from the start of the topic
       topics: [
         { name: ACCESS_TOPIC, compacted: true },
@@ -51,6 +52,7 @@ import { StaffService } from './staff/staff.service.js';
   providers: [
     AuthService,
     AssignmentsService,
+    BirthAccessHandler,
     KnownPatientsProjection,
     TokenService,
     StaffService,

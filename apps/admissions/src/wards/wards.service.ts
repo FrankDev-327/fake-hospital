@@ -14,7 +14,12 @@ import type { AuthUser, WardChanged } from '@hospital/contracts';
 import { OutboxService } from '@hospital/events';
 import { gauge } from '@hospital/metrics';
 import { foreignKeyViolation, uniqueViolation } from '@hospital/db';
-import { Bed, Room, Ward } from '../database/entities/ward.entities.js';
+import {
+  Bed,
+  Room,
+  Ward,
+  WARD_KINDS,
+} from '../database/entities/ward.entities.js';
 
 const code = z
   .string()
@@ -25,6 +30,7 @@ export const CreateWardBody = z.object({
   code,
   name: z.string().trim().min(2).max(100),
   departmentId: z.uuid().nullable().default(null),
+  kind: z.enum(WARD_KINDS).default('general'),
 });
 export type CreateWardBody = z.infer<typeof CreateWardBody>;
 export const CreateCodeBody = z.object({ code });

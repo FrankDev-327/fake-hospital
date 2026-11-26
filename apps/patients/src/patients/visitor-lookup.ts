@@ -17,7 +17,7 @@ export type VisitorLookupQuery = z.infer<typeof VisitorLookupQuery>;
 
 interface Row {
   patient_id: string;
-  first_name: string;
+  first_name: string | null;
   last_name: string;
   ward_name: string | null;
   room_code: string | null;
@@ -28,6 +28,8 @@ interface Row {
  *
  * Finds ONLY patients admitted right now, and NEVER one with an active no_visitor_disclosure
  * consent: for them the answer is the same as for someone who isn't here (no hint either way).
+ * NEVER a baby born here either (born_at_enc set): a newborn's whereabouts are told to the
+ * parents by the ward, not to whoever asks at the desk (abduction risk). Visitors ask for the mother.
  * Returns name + ward + room, nothing else (no id, no date of birth, nothing clinical).
  * Each lookup is audited with the patients it disclosed.
  */
@@ -77,6 +79,7 @@ export class VisitorLookup implements OnModuleInit {
              FROM admitted_copy c
              JOIN patients p ON p.id = c.patient_id
             WHERE c.status IN ('active', 'discharging')
+              AND p.born_at_enc IS NULL
               AND $1 <% p.search_name
               AND NOT EXISTS (
                 SELECT 1 FROM consents k

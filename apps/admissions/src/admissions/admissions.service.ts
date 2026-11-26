@@ -187,6 +187,16 @@ export class AdmissionsService {
           error: 'admission_not_active',
           status: admission.status,
         });
+      const [labor] = (await m.query(
+        `SELECT id FROM deliveries WHERE mother_admission_id = $1 AND status = 'in_labor'`,
+        [admissionId],
+      )) as { id: string }[];
+      if (labor)
+        throw new ConflictException({
+          error: 'in_labor',
+          deliveryId: labor.id,
+          hint: 'register the birth or cancel the labor first',
+        });
       await m
         .createQueryBuilder()
         .update(Admission)

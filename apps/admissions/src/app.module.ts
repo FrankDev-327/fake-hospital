@@ -6,6 +6,7 @@ import { AuthModule } from '@hospital/auth';
 import {
   ADMISSIONS_TOPIC,
   APPOINTMENTS_TOPIC,
+  BIRTHS_TOPIC,
   DISCHARGE_TOPIC,
   WARDS_TOPIC,
 } from '@hospital/contracts';
@@ -20,6 +21,9 @@ import { AdmissionsService } from './admissions/admissions.service.js';
 import { AppointmentsController } from './appointments/appointments.controller.js';
 import { AppointmentsService } from './appointments/appointments.service.js';
 import { SchedulingCopiesProjection } from './appointments/copies.projection.js';
+import { BirthSaga } from './deliveries/birth.saga.js';
+import { DeliveriesController } from './deliveries/deliveries.controller.js';
+import { DeliveriesService } from './deliveries/deliveries.service.js';
 import { DischargeSaga } from './discharge/discharge.saga.js';
 import { DischargeControl } from './discharge/discharge-control.js';
 import { WardsController } from './wards/wards.controller.js';
@@ -33,7 +37,8 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     TypeOrmModule.forRoot(dbdatasource),
     HealthModule.forRoot({ checks: [databaseHealthCheck] }),
     MetricsModule.forRoot('admissions'),
-    // publishes admission/appointment changes + saga commands; consumes saga replies,
+    // publishes admission/appointment/delivery changes + discharge and birth saga commands;
+    // consumes saga replies,
     // encounters, access, patients (known ids) and staff (active doctors)
     EventsModule.forRoot({
       serviceName: 'admissions',
@@ -44,6 +49,7 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
         { name: DISCHARGE_TOPIC },
         { name: APPOINTMENTS_TOPIC, compacted: true },
         { name: WARDS_TOPIC, compacted: true },
+        { name: BIRTHS_TOPIC },
       ],
     }),
     AccessModule,
@@ -54,6 +60,7 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     AdmissionsController,
     WardsController,
     AppointmentsController,
+    DeliveriesController,
     AdmissionsInternalController,
   ],
   providers: [
@@ -61,6 +68,8 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     WardsService,
     DischargeSaga,
     DischargeControl,
+    DeliveriesService,
+    BirthSaga,
     AppointmentsService,
     SchedulingCopiesProjection,
   ],

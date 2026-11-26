@@ -13,6 +13,7 @@ import { Staff } from './staff.entity.js';
  * - shared: temporary extra access (a consultant), must have an endsAt.
  * - emergency: break-the-glass. A doctor opens a patient who isn't theirs in an emergency,
  *   with a written reason; 4 hours max, audited, reviewed by an admin afterwards.
+ * - delivery: a doctor of the delivery team, on the newborn, for the first hour (birth saga).
  *
  * patientId has no FK: patients live in the patients service's database.
  * Rows are never deleted or reopened: the history is the record of who had access when.
@@ -21,7 +22,7 @@ import { Staff } from './staff.entity.js';
 @Check('CHK_doctor_patient_doctor_role', `"doctor_role" = 'doctor'`)
 @Check(
   'CHK_doctor_patient_kind',
-  `"kind" IN ('primary', 'shared', 'emergency')`,
+  `"kind" IN ('primary', 'shared', 'emergency', 'delivery')`,
 )
 @Check(
   'CHK_doctor_patient_period',

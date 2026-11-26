@@ -38,7 +38,7 @@ Access is checked in every service from a **local copy** of the assignments (bui
 flowchart TD
   R[Request for patient X] --> C{Redis: X allowed for user?}
   C -->|hit| OK[200 + read audited]
-  C -->|miss / Redis down| DB{local access copy:<br/>primary / shared / emergency doctor,<br/>nurse of that doctor}
+  C -->|miss / Redis down| DB{local access copy:<br/>primary / shared / emergency / delivery doctor,<br/>nurse of that doctor, or delivery-team nurse}
   DB -->|yes| CACHE[cache 30 s] --> OK
   DB -->|no| NF[404]
   BG[Break-the-glass: reason, 4 h,<br/>admin review queue] -.adds emergency row.-> DB
@@ -78,6 +78,45 @@ stateDiagram-v2
   timed_out --> active: POST /discharge/abort (before close_encounter)
   discharged --> [*]
 ```
+
+## Births
+
+A nurse or a doctor can do all of it: a mother in labor can't wait for a doctor.
+
+1. The mother is admitted to a bed in a **delivery** ward, and the nurse marks her **in labor**. That's a `delivery` row, not a flag on the patient, so `GET /api/admissions/deliveries?status=in_labor` is the ward's list and the history stays.
+2. The baby is born. `POST /api/admissions/deliveries/:id/births` with the cot (a bed in a maternity, nursery or NICU ward), the baby's doctor and the team. It answers **202**.
+3. The baby is **its own patient** from the first minute: own MRN and chart, **no first name** until the parents choose one, the mother's last name, **no OIB**, birth time encrypted, linked to the mother.
+4. The **delivery team** (doctors AND nurses, the person registering included) sees the baby for its **first hour**, even a nurse who works for another doctor. After that, the baby's primary doctor and their nurses do.
+5. Moves of the baby or the mother (room A -> room B) are ordinary bed transfers, so they're tracked like any other. Apgar at 1/5/10 min is recorded as vitals.
+
+There's no chain doctor -> mother -> baby. The **family** link (baby -> mother), the **history** (who helped, append-only) and **care** (who is responsible now) are kept separately, because they change at different times.
+
+**Birth saga**: admissions checks everything that can fail (open delivery, free cot, active staff) and creates the baby's admission in the cot, in one transaction. It then sends three commands **at once**, because none of them depends on the others:
+
+```mermaid
+sequenceDiagram
+  participant N as nurse
+  participant A as admissions
+  participant P as patients
+  participant I as identity
+  participant C as clinical
+  N->>A: POST /deliveries/:id/births
+  A->>A: baby ids, admission + cot, team, delivered, 3 commands (one transaction)
+  A-->>N: 202, births[].status registering
+  par
+    A->>P: register_patient
+    P-->>A: done (record, mother link)
+  and
+    A->>I: grant_access
+    I-->>A: done (primary doctor, team 1 h)
+  and
+    A->>C: open_encounter
+    C-->>A: done (baby's visit)
+  end
+  A->>A: all done, status ready
+```
+
+Each handler is idempotent by the ids admissions made, so a step that times out (10 min) can be resent with `POST /deliveries/:id/births/:babyId/retry`.
 
 ## Health data protection
 
@@ -158,6 +197,7 @@ Development without Docker: `pnpm install && pnpm build`, then `pnpm dev:<app>` 
 ## Load and failure tests
 
 - `docker compose --profile load run --rm k6` runs a **45 min** test (`K6_DURATION` changes it). Doctors, nurses, reception, lab and reports all work at the same time through the gateway, with thresholds on p95/p99, 5xx, and duplicate doses (must be 0). Reports go to `load-tests/results/` and live metrics to Prometheus.
+- The **maternity** scenario (added with births, 1 every 10 s) runs a whole labor: delivery bed, in labor, birth into a cot, the delivery nurse opens the baby's chart through her first-hour access, Apgar, the mother to maternity, both discharged. Its thresholds: every birth saga finishes (`births_registered{result:not_ready}` = 0), p95 under 5 s, and the delivery nurse is never denied the baby's chart (`newborn_chart_denied` = 0). First run (2026-11-26, short 6 min run with every other scenario at full rate): 21 births, **all 21 ready**, saga ready in p95 **974 ms**, `birth_register` p95 79 ms, 0 denied charts, 0 failed checks out of 10,369, every threshold passed.
 - `./scripts/chaos.sh kill-copy clinical | kill-patients-primary | kill-patients-replica | stop-kafka | stop-identity | stop-redis` runs **during** the load test. Each one breaks something, watches `/status` and Prometheus, then repairs it. The expected result is written at the top of the script.
 
 When you're done: `docker compose down -v --rmi all`.

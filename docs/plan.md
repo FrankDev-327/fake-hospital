@@ -156,6 +156,7 @@ Services: `gateway`, `identity`, `patients`, `clinical` (incl. lab), `medication
 | 9 | Appointments / scheduling | admissions | book, cancel, no double booking per slot |
 | 10 | Reporting: read model built from Kafka events, first reports (my patients by diagnosis, ward occupancy) | reporting | a heavy report runs while the clinical DBs show no extra load |
 | 11 | Hardening + observability: PgBouncer, Redis cache, SSE push to screens, degraded-mode status, read-only downtime view, metrics/logs/traces/dashboards/alerts (section 11), k6 + failure tests (kill a service copy, kill a DB primary), README with Mermaid | all | k6 passes thresholds and the failure tests keep the hospital working; a run is visible end to end in Grafana |
+| 12 | Births: labor ("in labor" list), a nurse or doctor registers the newborn into a cot, mother-baby link, delivery team with first-hour access to the baby (doctors AND nurses), birth saga, Apgar as vitals | admissions, patients, identity, clinical, every access copy | k6 maternity scenario: births ready within seconds, the delivery nurse always sees the baby |
 
 Then: frontend (doctor and nurse screens first).
 
@@ -252,3 +253,18 @@ Health data rule for observability: **no personal data in metrics, logs or trace
 - Resilience: PgBouncer, Redis access cache, live SSE service, degraded health + gateway /status features, patients read-only mode on primary loss, ward downtime PDFs every 15 min.
 - Tests: load-tests/ (k6 45 min, profile `load`), scripts/chaos.sh (5 failure tests), scripts/first-run.sh (migrations up/down/up + drift, admin, smoke), scripts/smoke.mjs (end-to-end).
 - Unverified until the first run: pgbouncer image tag, Alpine tesseract packages, worker claim SQL, free-slots SQL, EXCLUDE, migrations, Floci hooks, replication containers, k6 endpoint shapes.
+
+## Slice 12: births (decided with Franjo 2026-11-26, written + built)
+
+Decisions:
+- **A nurse or a doctor** registers the birth (and starts the labor): a mother can't wait for a doctor.
+- **"In labor" is a state of a delivery, not of the patient**: `deliveries` (admissions) `in_labor -> delivered | cancelled`. The ward filters on it (`GET /admissions/deliveries?status=in_labor`). Labor can only start while the mother lies in a ward of kind `delivery`.
+- **Ward kinds**: `general`, `delivery` (rađaonica), `maternity` (mothers after birth, babies rooming in), `nursery`, `nicu`. A newborn's cot is a bed in a maternity, nursery or NICU ward, so moves (room A -> room B) are ordinary `bed_stays` for the baby and the mother alike.
+- **The baby is its own patient from the first minute**: own MRN and chart, **first name null** until the parents choose one (allowed only for patients born here, CHECK), the mother's last name, **no OIB/MBO**, exact birth time encrypted (`born_at_enc`). Never shown by the front-desk visitor lookup.
+- **No chain doctor -> mother -> baby.** Three separate facts: family (`patient_relations`, baby -> mother, permanent), history (`delivery_team`, append-only: who helped), care (assignments: change all the time).
+- **First hour**: every doctor AND nurse of the delivery team sees the newborn for 60 min after the birth is registered (`doctor_patient` kind `delivery`, and the new `nurse_patient`: a nurse's own access, not through a doctor, only `delivery`, always time-limited). The registering nurse/doctor is added to the team automatically.
+- **The baby gets a primary doctor at birth** (`primaryDoctorId`, a pediatrician on duty), so after the first hour the chart is still reachable without break-the-glass.
+- **Deliveries live in admissions, the birth is a saga** orchestrated by admissions (see README "Birth saga").
+- Apgar 1/5/10 min, weight and length are vitals of the baby's visit (encrypted, never edited, like every reading). Gestational age and delivery mode are not modelled yet.
+
+Not done: NICU flows, a midwife role, abduction / wristband alarms, stillbirth and neonatal death, frontend screens.

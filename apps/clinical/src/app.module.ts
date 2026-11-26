@@ -29,6 +29,7 @@ import { DiagnosesService } from './diagnoses/diagnoses.service.js';
 import { EncountersController } from './encounters/encounters.controller.js';
 import { EncountersService } from './encounters/encounters.service.js';
 import { DischargeHandler } from './encounters/discharge.handler.js';
+import { BirthEncounterHandler } from './encounters/birth.handler.js';
 import { NotesController } from './notes/notes.controller.js';
 import { NotesService } from './notes/notes.service.js';
 import {
@@ -87,6 +88,7 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     VitalsService,
     LabService,
     DischargeHandler,
+    BirthEncounterHandler,
     // observations is partitioned by month: keep the next months ready
     partitionMaintenance(['observations']),
   ],

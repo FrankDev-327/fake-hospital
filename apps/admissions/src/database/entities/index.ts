@@ -12,6 +12,7 @@ import {
 } from './admission.entities.js';
 import { Bed, Room, Ward } from './ward.entities.js';
 import { APPOINTMENT_ENTITIES } from './appointment.entities.js';
+import { DELIVERY_ENTITIES } from './delivery.entities.js';
 
 export const ENTITIES = [
   Ward,
@@ -22,6 +23,7 @@ export const ENTITIES = [
   DischargeStepRow,
   EncounterCopy,
   ...APPOINTMENT_ENTITIES,
+  ...DELIVERY_ENTITIES,
   OutboxEvent,
   ProcessedEvent,
   ...ACCESS_ENTITIES,

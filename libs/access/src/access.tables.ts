@@ -38,3 +38,25 @@ export const accessDoctorNurseTable = () =>
       index('IDX_access_doctor_nurse_nurse_doctor', ['nurse_id', 'doctor_id']),
     ],
   });
+
+/** Added with births (nurse's own time-limited access). Every consuming service migrates it. */
+export const accessNursePatientTable = () =>
+  new Table({
+    name: 'access_nurse_patient',
+    columns: [
+      { ...uuid('assignment_id'), isPrimary: true },
+      uuid('patient_id'),
+      uuid('nurse_id'),
+      text('kind'),
+      timestamp('starts_at'),
+      timestamp('ends_at'),
+      timestamp('event_at'),
+    ],
+    indices: [
+      index('IDX_access_nurse_patient_nurse_patient', [
+        'nurse_id',
+        'patient_id',
+      ]),
+      index('IDX_access_nurse_patient_patient_id', ['patient_id']),
+    ],
+  });

@@ -7,6 +7,7 @@ import {
   ADMISSIONS_TOPIC,
   ALLERGIES_TOPIC,
   APPOINTMENTS_TOPIC,
+  BIRTHS_TOPIC,
   ENCOUNTERS_TOPIC,
   LAB_TOPIC,
 } from '@hospital/contracts';
@@ -40,7 +41,9 @@ interface Client {
  * Who gets what:
  *   - patient events (visit, allergy, admission, lab): screens subscribed to that patient,
  *     re-checked against the access rule at push time (cached in Redis: cheap)
- *   - doctor_patient.changed: the doctor concerned ("your patient list changed")
+ *   - doctor_patient.changed / nurse_patient.changed: the doctor or nurse concerned ("your
+ *     patient list changed"): a newborn appears on the delivery team's screens at once
+ *   - delivery.changed: screens following the mother (labor started, baby born)
  *   - appointment.changed: the doctor concerned + every open reception screen
  */
 @Injectable()
@@ -70,6 +73,7 @@ export class LiveHub implements OnModuleInit, OnApplicationShutdown {
         LAB_TOPIC,
         ACCESS_TOPIC,
         APPOINTMENTS_TOPIC,
+        BIRTHS_TOPIC,
       ],
       (event) => void this.route(event),
     );
@@ -95,6 +99,12 @@ export class LiveHub implements OnModuleInit, OnApplicationShutdown {
 
     if (event.type === 'doctor_patient.changed') {
       this.toUsers((c) => c.user.id === p.doctorId, {
+        type: 'my_patients.changed',
+      });
+      return;
+    }
+    if (event.type === 'nurse_patient.changed') {
+      this.toUsers((c) => c.user.id === p.nurseId, {
         type: 'my_patients.changed',
       });
       return;
@@ -134,7 +144,12 @@ export class LiveHub implements OnModuleInit, OnApplicationShutdown {
   /** The changed thing's id, whatever the event calls it. */
   private entityId(p: Record<string, unknown>): unknown {
     return (
-      p.encounterId ?? p.allergyId ?? p.admissionId ?? p.labResultId ?? null
+      p.encounterId ??
+      p.allergyId ??
+      p.admissionId ??
+      p.labResultId ??
+      p.deliveryId ??
+      null
     );
   }
 }

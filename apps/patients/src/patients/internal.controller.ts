@@ -78,6 +78,7 @@ export class PatientsInternalController {
   /**
    * Downtime snapshot: who the admitted patients are (name, date of birth, MRN): what a nurse
    * needs to identify the right patient at the bedside on paper. Nothing else.
+   * firstName is null for a newborn without a name yet.
    */
   @Internal('documents')
   @Post('summary')

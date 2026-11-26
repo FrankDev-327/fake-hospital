@@ -4,17 +4,23 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import type { EntityManager } from 'typeorm';
 import { AccessService } from '@hospital/access';
 import { AuditPublisher } from '@hospital/audit-client';
 import type { RequestMeta } from '@hospital/audit-client';
 import { PATIENT_REGISTERED, PATIENTS_TOPIC } from '@hospital/contracts';
-import type { AuthUser, PatientRegistered } from '@hospital/contracts';
+import type {
+  AuthUser,
+  BirthRegisterPatientRequest,
+  PatientRegistered,
+} from '@hospital/contracts';
 import { BlindIndex, FieldCrypto } from '@hospital/crypto';
 import type { RecordKey } from '@hospital/crypto';
 import { uniqueViolation } from '@hospital/db';
 import { OutboxService } from '@hospital/events';
 import { Patient } from '../database/entities/patient.entity.js';
 import { PatientContact } from '../database/entities/patient-contact.entity.js';
+import { PatientRelation } from '../database/entities/patient-relation.entity.js';
 import { normalizeEmail, searchName } from './normalize.js';
 import type {
   AddContactBody,
@@ -30,6 +36,7 @@ const MINE_LIMIT = 300;
 /** Encrypted field names = the AAD bound into each ciphertext. Never rename once data exists. */
 const F = {
   dob: 'patients.date_of_birth',
+  bornAt: 'patients.born_at',
   oib: 'patients.oib',
   mbo: 'patients.mbo',
   email: 'patients.email',
@@ -50,7 +57,7 @@ const H = {
 interface SummaryRow {
   id: string;
   mrn: string;
-  first_name: string;
+  first_name: string | null;
   last_name: string;
   sex: string;
   dek_enc: Buffer;
@@ -114,17 +121,7 @@ export class PatientsService {
         const saved = await m.findOneByOrFail(Patient, {
           id: identifiers[0].id as string,
         });
-        const event: PatientRegistered = {
-          patientId: saved.id,
-          mrn: saved.mrn,
-        };
-        await this.outbox.add(m, {
-          topic: PATIENTS_TOPIC,
-          key: saved.id,
-          type: PATIENT_REGISTERED,
-          payload: event as unknown as Record<string, unknown>,
-          requestId: meta.requestId,
-        });
+        await this.publishRegistered(m, saved, meta.requestId);
         await this.audit.record(m, meta, {
           action: 'create',
           actorId: actor.id,
@@ -279,6 +276,99 @@ export class PatientsService {
     }
   }
 
+  // ---------- newborns (birth saga) ----------
+
+  /**
+   * Birth saga step, inside the consumer's transaction. The baby's record with the id admissions
+   * made, no first name yet (parents may not have chosen one), the mother's last name until
+   * they say otherwise, the exact birth time encrypted, and the link to the mother.
+   * Idempotent: the record already there (a retried command) = done, nothing new.
+   */
+  async registerNewborn(
+    m: EntityManager,
+    r: BirthRegisterPatientRequest,
+    requestId: string | null,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (await m.existsBy(Patient, { id: r.babyPatientId })) return { ok: true };
+    const mother = await m.findOneBy(Patient, { id: r.motherPatientId });
+    if (!mother) return { ok: false, reason: 'mother_not_found' };
+
+    const key = await this.crypto.newRecordKey();
+    const bornAt = new Date(r.bornAt);
+    await m.insert(Patient, {
+      id: r.babyPatientId,
+      dekEnc: key.dekEnc,
+      firstName: null,
+      lastName: mother.lastName,
+      searchName: searchName(mother.lastName),
+      dateOfBirthEnc: this.crypto.encrypt(key, F.dob, zagrebDate(bornAt)),
+      bornAtEnc: this.crypto.encrypt(key, F.bornAt, bornAt.toISOString()),
+      sex: r.sex,
+      bloodType: null,
+      createdBy: r.requestedBy,
+    });
+    await m.insert(PatientRelation, {
+      patientId: r.babyPatientId,
+      relatedPatientId: mother.id,
+      kind: 'mother',
+      createdBy: r.requestedBy,
+    });
+    const baby = await m.findOneByOrFail(Patient, { id: r.babyPatientId });
+    await this.publishRegistered(m, baby, requestId);
+    await this.audit.record(
+      m,
+      { ip: null, userAgent: null, requestId },
+      {
+        action: 'create',
+        actorId: r.requestedBy,
+        actorRole: null,
+        entityType: 'patient',
+        entityId: baby.id,
+        patientId: baby.id,
+        metadata: {
+          via: 'birth',
+          motherId: mother.id,
+          birthOrder: r.birthOrder,
+        },
+      },
+    );
+    return { ok: true };
+  }
+
+  /**
+   * The patient's family links, both ways: their mother, and the babies they are the mother of.
+   * Id, MRN and name only (to show "Mother: Ana Horvat, MRN 1234"); opening one is the normal
+   * GET with its own access check.
+   */
+  async relations(patientId: string) {
+    const rows = (await this.dataSource.query(
+      `SELECT 'mother' AS relation, p.id, p.mrn, p.first_name, p.last_name
+         FROM patient_relations r JOIN patients p ON p.id = r.related_patient_id
+        WHERE r.patient_id = $1 AND r.kind = 'mother'
+       UNION ALL
+       SELECT 'child', p.id, p.mrn, p.first_name, p.last_name
+         FROM patient_relations r JOIN patients p ON p.id = r.patient_id
+        WHERE r.related_patient_id = $1 AND r.kind = 'mother'
+        ORDER BY relation, mrn`,
+      [patientId],
+    )) as {
+      relation: 'mother' | 'child';
+      id: string;
+      mrn: string;
+      first_name: string | null;
+      last_name: string;
+    }[];
+    return {
+      items: rows.map((r) => ({
+        relation: r.relation,
+        patientId: r.id,
+        mrn: r.mrn,
+        firstName: r.first_name,
+        lastName: r.last_name,
+      })),
+    };
+  }
+
   // ---------- contacts ----------
 
   async addContact(
@@ -346,7 +436,7 @@ export class PatientsService {
     if (c.firstName !== undefined) p.firstName = c.firstName;
     if (c.lastName !== undefined) p.lastName = c.lastName;
     if (c.firstName !== undefined || c.lastName !== undefined)
-      p.searchName = searchName(p.firstName, p.lastName);
+      p.searchName = searchName(p.firstName ?? '', p.lastName);
     if (c.dateOfBirth !== undefined)
       p.dateOfBirthEnc = this.crypto.encrypt(key, F.dob, c.dateOfBirth);
     if (c.sex !== undefined) p.sex = c.sex;
@@ -368,6 +458,21 @@ export class PatientsService {
     if (c.address !== undefined)
       p.addressEnc = this.crypto.encryptOptional(key, F.address, c.address);
     if (c.bloodType !== undefined) p.bloodType = c.bloodType;
+  }
+
+  private publishRegistered(
+    m: EntityManager,
+    p: Patient,
+    requestId: string | null,
+  ) {
+    const event: PatientRegistered = { patientId: p.id, mrn: p.mrn };
+    return this.outbox.add(m, {
+      topic: PATIENTS_TOPIC,
+      key: p.id,
+      type: PATIENT_REGISTERED,
+      payload: event as unknown as Record<string, unknown>,
+      requestId,
+    });
   }
 
   /** Decrypts DOB for a list. Keys are unwrapped in parallel and cached (one KMS call per patient at most). */
@@ -395,6 +500,8 @@ export class PatientsService {
       firstName: p.firstName,
       lastName: p.lastName,
       dateOfBirth: this.crypto.decrypt(key, F.dob, p.dateOfBirthEnc),
+      /** Only for patients born here: exact time (hours of life). */
+      bornAt: this.crypto.decryptOptional(key, F.bornAt, p.bornAtEnc),
       sex: p.sex,
       oib: this.crypto.decryptOptional(key, F.oib, p.oibEnc),
       mbo: this.crypto.decryptOptional(key, F.mbo, p.mboEnc),
@@ -409,3 +516,12 @@ export class PatientsService {
     };
   }
 }
+
+/** The calendar date in Zagreb (a baby born at 00:30 local time is born "today", not yesterday in UTC). */
+const zagrebDate = (d: Date): string =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Zagreb',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);

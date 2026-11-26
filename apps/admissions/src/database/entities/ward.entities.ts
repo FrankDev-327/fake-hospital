@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   Entity,
   Index,
@@ -8,9 +9,26 @@ import {
 } from 'typeorm';
 import type { Relation } from 'typeorm';
 
-/** A ward (e.g. INT-2, Internal medicine 2nd floor). departmentId: identity's department. */
+export const WARD_KINDS = [
+  'general',
+  'delivery',
+  'maternity',
+  'nursery',
+  'nicu',
+] as const;
+export type WardKind = (typeof WARD_KINDS)[number];
+
+/**
+ * A ward (e.g. INT-2, Internal medicine 2nd floor). departmentId: identity's department.
+ * kind: delivery (rađaonica: labor starts only here), maternity (mothers after birth, babies
+ * rooming in with them), nursery, nicu. A newborn's cot must be in maternity, nursery or nicu.
+ */
 @Entity('wards')
 @Index('UQ_wards_code', ['code'], { unique: true })
+@Check(
+  'CHK_wards_kind',
+  `"kind" IN ('general', 'delivery', 'maternity', 'nursery', 'nicu')`,
+)
 export class Ward {
   @PrimaryColumn({ type: 'uuid', default: () => 'uuidv7()' })
   id: string;
@@ -23,6 +41,9 @@ export class Ward {
 
   @Column({ type: 'uuid', nullable: true })
   departmentId: string | null;
+
+  @Column({ type: 'text', default: 'general' })
+  kind: WardKind;
 
   @Column({ type: 'boolean', default: true })
   isActive: boolean;

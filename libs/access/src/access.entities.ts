@@ -58,4 +58,38 @@ export class AccessDoctorNurse {
   eventAt: Date;
 }
 
-export const ACCESS_ENTITIES = [AccessDoctorPatient, AccessDoctorNurse];
+/**
+ * A nurse's own, time-limited access to one patient (delivery team: the newborn for the first
+ * hour). endsAt is always set.
+ */
+@Entity('access_nurse_patient')
+@Index('IDX_access_nurse_patient_nurse_patient', ['nurseId', 'patientId'])
+@Index('IDX_access_nurse_patient_patient_id', ['patientId'])
+export class AccessNursePatient {
+  @PrimaryColumn('uuid')
+  assignmentId: string;
+
+  @Column('uuid')
+  patientId: string;
+
+  @Column('uuid')
+  nurseId: string;
+
+  @Column('text')
+  kind: 'delivery';
+
+  @Column('timestamptz')
+  startsAt: Date;
+
+  @Column('timestamptz')
+  endsAt: Date;
+
+  @Column('timestamptz')
+  eventAt: Date;
+}
+
+export const ACCESS_ENTITIES = [
+  AccessDoctorPatient,
+  AccessDoctorNurse,
+  AccessNursePatient,
+];

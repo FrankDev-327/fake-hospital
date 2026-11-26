@@ -14,9 +14,14 @@ export const ACCESS_TOPIC = 'identity.access';
 
 export const DOCTOR_PATIENT_CHANGED = 'doctor_patient.changed';
 export const DOCTOR_NURSE_CHANGED = 'doctor_nurse.changed';
+export const NURSE_PATIENT_CHANGED = 'nurse_patient.changed';
 
-/** primary: main doctor. shared: a consultant, time-limited. emergency: break-the-glass, 4 h, audited and reviewed. */
-export type AssignmentKind = 'primary' | 'shared' | 'emergency';
+/**
+ * primary: main doctor. shared: a consultant, time-limited. emergency: break-the-glass, 4 h,
+ * audited and reviewed. delivery: the team that helped with a birth sees the newborn for the
+ * first hour.
+ */
+export type AssignmentKind = 'primary' | 'shared' | 'emergency' | 'delivery';
 
 export interface DoctorPatientChanged {
   assignmentId: string;
@@ -33,4 +38,18 @@ export interface DoctorNurseChanged {
   nurseId: string;
   startsAt: string;
   endsAt: string | null;
+}
+
+/**
+ * A nurse's OWN access to a patient, not through a doctor. Only for the delivery team (kind
+ * delivery): a nurse who helped with a birth sees the newborn for the first hour even when she
+ * doesn't work for the baby's doctor. Always time-limited.
+ */
+export interface NursePatientChanged {
+  assignmentId: string;
+  patientId: string;
+  nurseId: string;
+  kind: 'delivery';
+  startsAt: string;
+  endsAt: string;
 }

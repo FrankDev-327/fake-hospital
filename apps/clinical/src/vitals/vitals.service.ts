@@ -36,7 +36,18 @@ const RANGES: Record<ObservationType, [number, number]> = {
   height: [20, 250],
   pain: [0, 10],
   glucose: [0.5, 50],
+  apgar_1: [0, 10],
+  apgar_5: [0, 10],
+  apgar_10: [0, 10],
 };
+
+/** Scores counted in whole points. */
+const WHOLE_NUMBERS = new Set<ObservationType>([
+  'pain',
+  'apgar_1',
+  'apgar_5',
+  'apgar_10',
+]);
 
 const Reading = z
   .object({
@@ -54,11 +65,11 @@ const Reading = z
         message: `${r.type} must be between ${min} and ${max}`,
       });
     }
-    if (r.type === 'pain' && !Number.isInteger(r.value)) {
+    if (WHOLE_NUMBERS.has(r.type) && !Number.isInteger(r.value)) {
       ctx.addIssue({
         code: 'custom',
         path: ['value'],
-        message: 'pain is a whole number 0-10',
+        message: `${r.type} is a whole number 0-10`,
       });
     }
     if (r.type === 'bp') {

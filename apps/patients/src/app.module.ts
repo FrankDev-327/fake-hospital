@@ -12,6 +12,7 @@ import { dbdatasource } from '../orm.js';
 import { patientsHealthChecks } from './database-health.js';
 import { ConsentsController } from './consents/consents.controller.js';
 import { ConsentsService } from './consents/consents.service.js';
+import { BirthHandler } from './patients/birth.handler.js';
 import { PatientAccessPolicy } from './patients/patient-access.policy.js';
 import { PatientsController } from './patients/patients.controller.js';
 import { PatientsInternalController } from './patients/internal.controller.js';
@@ -27,7 +28,8 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     TypeOrmModule.forRoot(dbdatasource),
     HealthModule.forRoot({ checks: patientsHealthChecks }),
     MetricsModule.forRoot('patients'),
-    // publishes patient.registered; consumes identity.access for the local access copy
+    // publishes patient.registered; consumes identity.access for the local access copy and
+    // the birth saga's register_patient command
     EventsModule.forRoot({
       serviceName: 'patients',
       publish: true,
@@ -46,6 +48,7 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
   ],
   providers: [
     PatientsService,
+    BirthHandler,
     ConsentsService,
     PatientAccessPolicy,
     ReplicaReads,

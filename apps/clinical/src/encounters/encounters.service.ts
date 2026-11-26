@@ -9,7 +9,11 @@ import { z } from 'zod';
 import { AuditPublisher } from '@hospital/audit-client';
 import type { RequestMeta } from '@hospital/audit-client';
 import { ENCOUNTER_CHANGED, ENCOUNTERS_TOPIC } from '@hospital/contracts';
-import type { AuthUser, EncounterChanged } from '@hospital/contracts';
+import type {
+  AuthUser,
+  BirthOpenEncounterRequest,
+  EncounterChanged,
+} from '@hospital/contracts';
 import { uuidv7 } from '@hospital/db';
 import { OutboxService } from '@hospital/events';
 import type { RecordKey } from '@hospital/crypto';
@@ -73,6 +77,50 @@ export class EncountersService {
       await this.publish(m, encounter);
       return this.toView(encounter, key);
     });
+  }
+
+  /**
+   * Birth saga step, inside the consumer's transaction: the newborn's inpatient visit, with the
+   * id admissions made (its admission already points at it). The primary doctor is the
+   * attending doctor. Idempotent: the visit already there = done.
+   */
+  async openForBirth(
+    m: EntityManager,
+    r: BirthOpenEncounterRequest,
+    requestId: string | null,
+  ) {
+    if (await m.existsBy(Encounter, { id: r.encounterId })) return;
+    const key = await this.keys.forWrite(m, r.babyPatientId);
+    await m.insert(Encounter, {
+      id: r.encounterId,
+      patientId: r.babyPatientId,
+      doctorId: r.doctorId,
+      departmentId: r.departmentId,
+      type: 'inpatient',
+      reasonEnc: this.keys.seal(
+        key,
+        FIELDS.encounterReason,
+        r.encounterId,
+        'Newborn',
+      ),
+    });
+    await this.audit.record(
+      m,
+      { ip: null, userAgent: null, requestId },
+      {
+        action: 'create',
+        actorId: r.requestedBy,
+        actorRole: null,
+        entityType: 'encounter',
+        entityId: r.encounterId,
+        patientId: r.babyPatientId,
+        metadata: { type: 'inpatient', via: 'birth' },
+      },
+    );
+    await this.publish(
+      m,
+      await m.findOneByOrFail(Encounter, { id: r.encounterId }),
+    );
   }
 
   async list(patientId: string) {

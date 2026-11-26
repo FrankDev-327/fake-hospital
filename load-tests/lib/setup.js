@@ -11,6 +11,9 @@ import { API, PASSWORD, get, post, randomOib } from './api.js';
  *   DOCTORS doctors, each with one nurse and PATIENTS_PER_DOCTOR patients (primary)
  *   RECEPTIONISTS receptionists, LAB_TECHS lab techs
  *   every doctor works 07:00-21:00 every day, 15 min slots (appointments)
+ *   maternity: wards LOAD-DEL (delivery), LOAD-MAT (maternity), LOAD-NUR (nursery cots),
+ *   OBSTETRICIANS doctors with one nurse each and MOTHERS_PER_DOCTOR mothers (primary),
+ *   PEDIATRICIANS doctors (the newborns' primary doctors, no nurse of their own)
  */
 const DOCTORS = Number(__ENV.DOCTORS || 20);
 const PATIENTS_PER_DOCTOR = Number(__ENV.PATIENTS_PER_DOCTOR || 15);
@@ -18,6 +21,15 @@ const RECEPTIONISTS = 5;
 const LAB_TECHS = 3;
 const ROOMS = 15;
 const BEDS_PER_ROOM = 4;
+const OBSTETRICIANS = Number(__ENV.OBSTETRICIANS || 4);
+const MOTHERS_PER_DOCTOR = Number(__ENV.MOTHERS_PER_DOCTOR || 15);
+const PEDIATRICIANS = 2;
+/** code, kind, rooms, beds per room */
+const MATERNITY_WARDS = [
+  ['LOAD-DEL', 'delivery', 8, 2],
+  ['LOAD-MAT', 'maternity', 8, 4],
+  ['LOAD-NUR', 'nursery', 5, 8],
+];
 
 const FIRST = ['Ana', 'Ivan', 'Marija', 'Luka', 'Petra', 'Marko', 'Iva', 'Josip', 'Lucija', 'Tomislav', 'Đurđa', 'Željko'];
 const LAST = ['Horvat', 'Kovačević', 'Babić', 'Marić', 'Jurić', 'Novak', 'Knežević', 'Vuković', 'Šimić', 'Perić', 'Matić', 'Tomić'];
@@ -144,6 +156,39 @@ export function buildHospital() {
     }
   });
 
+  // ---- maternity: delivery, maternity and nursery wards; obstetricians, their nurses, mothers
+  const maternityWards = {};
+  for (const [code, kind, rooms, beds] of MATERNITY_WARDS) {
+    must(as('POST', '/admissions/wards', { code, name: `Load test ${kind}`, departmentId: department.id, kind }), `ward ${code}`, [201, 409]);
+    const w = must(as('GET', '/admissions/wards'), 'wards').json().find((x) => x.code === code);
+    if (!must(as('GET', `/admissions/wards/${w.id}/beds`), 'beds').json().beds.length) {
+      for (let r = 1; r <= rooms; r++) {
+        const room = must(as('POST', `/admissions/wards/${w.id}/rooms`, { code: `${r}` }), 'room').json();
+        for (let b = 1; b <= beds; b++) must(as('POST', `/admissions/rooms/${room.id}/beds`, { code: `${b}` }), 'bed');
+      }
+    }
+    maternityWards[kind] = w.id;
+  }
+  const obstetricians = [...Array(OBSTETRICIANS).keys()].map((i) => staff('doctor', 100 + i));
+  const midwives = [...Array(OBSTETRICIANS).keys()].map((i) => staff('nurse', 100 + i));
+  const pediatricians = [...Array(PEDIATRICIANS).keys()].map((i) => staff('doctor', 200 + i));
+  obstetricians.forEach((d, i) => must(as('POST', '/identity/assignments/doctor-nurse', { doctorId: d.id, nurseId: midwives[i].id }), 'pair nurse', [201, 409]));
+  const mothersByDoctor = obstetricians.map((d, di) =>
+    [...Array(MOTHERS_PER_DOCTOR).keys()].map(
+      (i) => must(post(reception, '/patients/patients', { ...randomPatient(5000 + di * 100 + i), sex: 'female' }, 'setup'), 'register mother').json().id,
+    ),
+  );
+  obstetricians.forEach((d, di) => {
+    for (const patientId of mothersByDoctor[di]) {
+      for (let attempt = 1; ; attempt++) {
+        const res = as('POST', '/identity/assignments/doctor-patient', { patientId, doctorId: d.id, kind: 'primary' });
+        if (res.status === 201 || res.status === 409) break;
+        if (res.status !== 400 || attempt === 30) must(res, 'assign mother', [201, 409]);
+        sleep(1);
+      }
+    }
+  });
+
   // a few drugs from the catalog (ids differ per install)
   const meds = [];
   for (const q of ['Paracetamol', 'Ibuprofen', 'Amlodipine', 'Ramipril', 'Furosemide']) {
@@ -157,5 +202,10 @@ export function buildHospital() {
     receptionists: receptionists.map((r) => r.email),
     labTechs: labTechs.map((l) => l.email),
     meds,
+    maternity: {
+      wards: maternityWards,
+      obstetricians: obstetricians.map((d, i) => ({ ...d, nurse: midwives[i].email, nurseId: midwives[i].id, mothers: mothersByDoctor[i] })),
+      pediatricians,
+    },
   };
 }

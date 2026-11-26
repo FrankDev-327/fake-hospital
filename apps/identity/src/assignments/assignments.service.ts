@@ -13,11 +13,14 @@ import {
   ACCESS_TOPIC,
   DOCTOR_NURSE_CHANGED,
   DOCTOR_PATIENT_CHANGED,
+  NURSE_PATIENT_CHANGED,
 } from '@hospital/contracts';
 import type {
   AuthUser,
+  BirthGrantAccessRequest,
   DoctorNurseChanged,
   DoctorPatientChanged,
+  NursePatientChanged,
   StaffRole,
 } from '@hospital/contracts';
 import type { AssignmentKind } from '@hospital/contracts';
@@ -27,6 +30,7 @@ import { BreakGlassReview } from '../database/entities/break-glass-review.entity
 import { DoctorNurse } from '../database/entities/doctor-nurse.entity.js';
 import { DoctorPatient } from '../database/entities/doctor-patient.entity.js';
 import { KnownPatient } from '../database/entities/known-patient.entity.js';
+import { NursePatient } from '../database/entities/nurse-patient.entity.js';
 import { Staff } from '../database/entities/staff.entity.js';
 import type {
   AssignDoctorBody,
@@ -326,6 +330,126 @@ export class AssignmentsService {
     }
   }
 
+  // ---------- births ----------
+
+  /**
+   * Birth saga step (called by the consumer, inside its transaction): the newborn gets
+   *   - a primary doctor (unless it already has one: a retried command)
+   *   - 'delivery' access until accessEndsAt for every doctor and nurse of the delivery team
+   * No known_patients check: the command comes from admissions' saga, and the patient record
+   * is being created by patients at the same moment (its event may arrive after this one).
+   * Idempotent: a retried command finds the rows already there and adds nothing.
+   * Staff that is no longer active is skipped (logged), the rest still gets access.
+   */
+  async grantBirthAccess(
+    m: EntityManager,
+    r: BirthGrantAccessRequest,
+    requestId: string | null,
+  ) {
+    const meta: RequestMeta = { ip: null, userAgent: null, requestId };
+    const actor = { id: r.requestedBy } as AuthUser;
+    const endsAt = new Date(r.accessEndsAt);
+    const live = endsAt.getTime() > Date.now();
+    const active = async (id: string, role: StaffRole) => {
+      const s = await m.findOneBy(Staff, { id });
+      const ok = !!s && s.role === role && s.isActive;
+      if (!ok)
+        this.logger.warn(
+          `birth access: ${id} is not an active ${role}, skipped`,
+        );
+      return ok;
+    };
+
+    const primary = await m.findOneBy(DoctorPatient, {
+      patientId: r.babyPatientId,
+      kind: 'primary',
+      endsAt: IsNull(),
+    });
+    if (!primary && (await active(r.primaryDoctorId, 'doctor'))) {
+      const row = await this.insertDoctorPatient(
+        m,
+        r.babyPatientId,
+        r.primaryDoctorId,
+        'primary',
+        'newborn',
+        actor,
+        null,
+      );
+      await this.publishDoctorPatient(m, row, meta);
+      await this.recordBirthAccess(m, meta, r, row.id, 'doctor_patient', {
+        doctorId: row.doctorId,
+        kind: 'primary',
+      });
+    }
+    // an access that would already be over (saga retried very late) is not created
+    if (!live) return;
+
+    for (const doctorId of new Set(r.doctorIds)) {
+      const has = await m.existsBy(DoctorPatient, {
+        patientId: r.babyPatientId,
+        doctorId,
+        kind: 'delivery',
+      });
+      if (has || !(await active(doctorId, 'doctor'))) continue;
+      const row = await this.insertDoctorPatient(
+        m,
+        r.babyPatientId,
+        doctorId,
+        'delivery',
+        'delivery team',
+        actor,
+        endsAt,
+      );
+      await this.publishDoctorPatient(m, row, meta);
+      await this.recordBirthAccess(m, meta, r, row.id, 'doctor_patient', {
+        doctorId,
+        kind: 'delivery',
+      });
+    }
+    for (const nurseId of new Set(r.nurseIds)) {
+      const has = await m.existsBy(NursePatient, {
+        patientId: r.babyPatientId,
+        nurseId,
+        kind: 'delivery',
+      });
+      if (has || !(await active(nurseId, 'nurse'))) continue;
+      const { identifiers } = await m.insert(NursePatient, {
+        patientId: r.babyPatientId,
+        nurseId,
+        kind: 'delivery',
+        endsAt,
+        assignedBy: r.requestedBy,
+      });
+      const row = await m.findOneByOrFail(NursePatient, {
+        id: identifiers[0].id as string,
+      });
+      await this.publishNursePatient(m, row, meta);
+      await this.recordBirthAccess(m, meta, r, row.id, 'nurse_patient', {
+        nurseId,
+        kind: 'delivery',
+      });
+    }
+  }
+
+  private recordBirthAccess(
+    m: EntityManager,
+    meta: RequestMeta,
+    r: BirthGrantAccessRequest,
+    entityId: string,
+    entityType: 'doctor_patient' | 'nurse_patient',
+    metadata: Record<string, unknown>,
+  ) {
+    return this.audit.record(m, meta, {
+      action: 'assignment_started',
+      actorId: r.requestedBy,
+      actorRole: null,
+      entityType,
+      entityId,
+      patientId: r.babyPatientId,
+      metadata: { ...metadata, via: 'birth' },
+    });
+  }
+
   // ---------- doctor ↔ nurse ----------
 
   async assignNurse(body: AssignNurseBody, actor: AuthUser, meta: RequestMeta) {
@@ -395,7 +519,8 @@ export class AssignmentsService {
 
   /**
    * Patient ids the caller may see right now (ids only, names come from the patients service).
-   * Doctor: their active assignments. Nurse: the active patients of their active doctors.
+   * Doctor: their active assignments. Nurse: the active patients of their active doctors,
+   * plus her own delivery-team access (newborns, first hour).
    */
   async mine(user: AuthUser) {
     if (user.role === 'doctor') {
@@ -416,14 +541,18 @@ export class AssignmentsService {
     }
     // nurse (the controller only lets doctors and nurses in)
     const rows = (await this.dataSource.query(
-      `SELECT DISTINCT dp.patient_id AS "patientId", dp.doctor_id AS "doctorId"
+      `SELECT DISTINCT dp.patient_id AS "patientId", dp.doctor_id AS "doctorId", NULL::timestamptz AS "endsAt"
          FROM doctor_nurse dn
          JOIN doctor_patient dp ON dp.doctor_id = dn.doctor_id
         WHERE dn.nurse_id = $1
           AND (dn.ends_at IS NULL OR dn.ends_at > now())
-          AND (dp.ends_at IS NULL OR dp.ends_at > now())`,
+          AND (dp.ends_at IS NULL OR dp.ends_at > now())
+       UNION ALL
+       SELECT np.patient_id, NULL, np.ends_at
+         FROM nurse_patient np
+        WHERE np.nurse_id = $1 AND np.starts_at <= now() AND np.ends_at > now()`,
       [user.id],
-    )) as { patientId: string; doctorId: string }[];
+    )) as { patientId: string; doctorId: string | null; endsAt: Date | null }[];
     return { patients: rows };
   }
 
@@ -522,6 +651,28 @@ export class AssignmentsService {
       topic: ACCESS_TOPIC,
       key: row.id, // per assignment: keeps its order, and compaction keeps its latest state
       type: DOCTOR_PATIENT_CHANGED,
+      payload: payload as unknown as Record<string, unknown>,
+      requestId: meta.requestId,
+    });
+  }
+
+  private publishNursePatient(
+    m: EntityManager,
+    row: NursePatient,
+    meta: RequestMeta,
+  ) {
+    const payload: NursePatientChanged = {
+      assignmentId: row.id,
+      patientId: row.patientId,
+      nurseId: row.nurseId,
+      kind: row.kind,
+      startsAt: new Date(row.startsAt).toISOString(),
+      endsAt: new Date(row.endsAt).toISOString(),
+    };
+    return this.outbox.add(m, {
+      topic: ACCESS_TOPIC,
+      key: row.id,
+      type: NURSE_PATIENT_CHANGED,
       payload: payload as unknown as Record<string, unknown>,
       requestId: meta.requestId,
     });
