@@ -12,12 +12,15 @@ import type { RequestMeta } from '@hospital/audit-client';
 import {
   ADMISSION_CHANGED,
   ADMISSIONS_TOPIC,
+  BED_CHANGED,
+  BEDS_TOPIC,
   CLOSE_ENCOUNTER_REQUESTED,
   DISCHARGE_TOPIC,
 } from '@hospital/contracts';
 import type {
   AdmissionChanged,
   AuthUser,
+  BedChanged,
   DischargeStepRequest,
 } from '@hospital/contracts';
 import { uniqueViolation } from '@hospital/db';
@@ -284,7 +287,34 @@ export class AdmissionsService {
       type: ADMISSION_CHANGED,
       payload: payload as unknown as Record<string, unknown>,
     });
+    await this.publishWardSignals(m, a.id);
     return this.view(m, a, bed);
+  }
+
+  /**
+   * bed.changed for every ward this admission touched IN THIS TRANSACTION: the ward of its
+   * current bed, and the ward of a stay that ended now (moved away, discharged). now() is the
+   * transaction's start time, so "ends_at = now()" is exactly the stays ended by this change.
+   * Open ward boards of those wards reload at once instead of waiting for their poll.
+   */
+  private async publishWardSignals(m: EntityManager, admissionId: string) {
+    const wards = (await m.query(
+      `SELECT DISTINCT r.ward_id
+         FROM bed_stays s
+         JOIN beds b ON b.id = s.bed_id
+         JOIN rooms r ON r.id = b.room_id
+        WHERE s.admission_id = $1 AND (s.ends_at IS NULL OR s.ends_at = now())`,
+      [admissionId],
+    )) as { ward_id: string }[];
+    for (const { ward_id } of wards) {
+      const signal: BedChanged = { wardId: ward_id };
+      await this.outbox.add(m, {
+        topic: BEDS_TOPIC,
+        key: ward_id,
+        type: BED_CHANGED,
+        payload: signal as unknown as Record<string, unknown>,
+      });
+    }
   }
 
   private async view(m: EntityManager, a: Admission, bed?: CurrentBed | null) {

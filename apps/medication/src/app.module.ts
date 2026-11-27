@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AccessModule } from '@hospital/access';
 import { AuditClientModule } from '@hospital/audit-client';
 import { AuthModule } from '@hospital/auth';
+import { DOSE_STATS_TOPIC } from '@hospital/contracts';
 import { ChartKeys, CryptoModule } from '@hospital/crypto';
 import { databaseHealthCheck } from '@hospital/db';
 import { EventsModule } from '@hospital/events';
@@ -33,11 +34,14 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
       checks: [databaseHealthCheck, allergyFeedHealthCheck],
     }),
     MetricsModule.forRoot('medication'),
-    // consumes identity.access + clinical's allergies/encounters; publishes only audit records
+    // consumes identity.access + clinical's allergies/encounters; publishes audit records and
+    // de-identified dose facts
     EventsModule.forRoot({
       serviceName: 'medication',
       publish: true,
       consume: true,
+      // de-identified dose facts for reporting (rebuildable: one event per dose, kept)
+      topics: [{ name: DOSE_STATS_TOPIC, compacted: true }],
     }),
     CryptoModule.forRoot({ service: 'medication' }),
     AccessModule,

@@ -3,7 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AccessModule } from '@hospital/access';
 import { AuditClientModule } from '@hospital/audit-client';
 import { AuthModule } from '@hospital/auth';
-import { PATIENTS_TOPIC } from '@hospital/contracts';
+import { ADMISSION_STATS_TOPIC, PATIENTS_TOPIC } from '@hospital/contracts';
 import { CryptoModule } from '@hospital/crypto';
 import { EventsModule } from '@hospital/events';
 import { HealthModule } from '@hospital/health';
@@ -15,6 +15,7 @@ import { ConsentsService } from './consents/consents.service.js';
 import { BirthHandler } from './patients/birth.handler.js';
 import { PatientAccessPolicy } from './patients/patient-access.policy.js';
 import { PatientsController } from './patients/patients.controller.js';
+import { AdmissionAgeHandler } from './patients/admission-age.handler.js';
 import { PatientsInternalController } from './patients/internal.controller.js';
 import { PatientsService } from './patients/patients.service.js';
 import { ReplicaReads } from './patients/replica-reads.js';
@@ -28,13 +29,18 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     TypeOrmModule.forRoot(dbdatasource),
     HealthModule.forRoot({ checks: patientsHealthChecks }),
     MetricsModule.forRoot('patients'),
-    // publishes patient.registered; consumes identity.access for the local access copy and
-    // the birth saga's register_patient command
+    // publishes patient.registered and admission age groups; consumes identity.access for the
+    // local access copy, admissions (visitor lookup, age groups) and the birth saga's
+    // register_patient command
     EventsModule.forRoot({
       serviceName: 'patients',
       publish: true,
       consume: true,
-      topics: [{ name: PATIENTS_TOPIC, compacted: true }],
+      topics: [
+        { name: PATIENTS_TOPIC, compacted: true },
+        // de-identified age group per admission for reporting (one per admission, kept)
+        { name: ADMISSION_STATS_TOPIC, compacted: true },
+      ],
     }),
     CryptoModule.forRoot({ service: 'patients' }),
     AccessModule,
@@ -53,6 +59,7 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     PatientAccessPolicy,
     ReplicaReads,
     VisitorLookup,
+    AdmissionAgeHandler,
   ],
 })
 export class AppModule {}

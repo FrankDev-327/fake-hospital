@@ -31,6 +31,16 @@ export const toStaffView = (s: Staff) => ({
   createdAt: s.createdAt,
 });
 
+/** Name card of a colleague: no email, no login data. */
+export const toStaffCard = (s: Staff) => ({
+  id: s.id,
+  role: s.role,
+  firstName: s.firstName,
+  lastName: s.lastName,
+  departmentId: s.departmentId,
+  licenseNumber: s.licenseNumber,
+});
+
 const CONFLICTS: Record<string, string> = {
   UQ_staff_email: 'email_taken',
   UQ_staff_license_number: 'license_number_taken',
@@ -111,14 +121,20 @@ export class StaffService {
   async card(id: string) {
     const s = await this.dataSource.getRepository(Staff).findOneBy({ id });
     if (!s) throw new NotFoundException({ error: 'staff_not_found' });
-    return {
-      id: s.id,
-      role: s.role,
-      firstName: s.firstName,
-      lastName: s.lastName,
-      departmentId: s.departmentId,
-      licenseNumber: s.licenseNumber,
-    };
+    return toStaffCard(s);
+  }
+
+  /**
+   * Directory of active doctors or nurses for pickers (front desk picks a doctor's schedule,
+   * the birth form picks the nurses who helped). Cards only, sorted by name. A hospital has a
+   * few hundred of each at most, so one list without paging.
+   */
+  async directory(role: 'doctor' | 'nurse') {
+    const rows = await this.dataSource.getRepository(Staff).find({
+      where: { role, isActive: true },
+      order: { lastName: 'ASC', firstName: 'ASC', id: 'ASC' },
+    });
+    return { items: rows.map(toStaffCard) };
   }
 
   async get(id: string) {

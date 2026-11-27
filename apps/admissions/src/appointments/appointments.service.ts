@@ -22,6 +22,10 @@ import {
   StaffCopy,
   VISIT_TYPES,
 } from '../database/entities/appointment.entities.js';
+import type {
+  AppointmentStatus,
+  VisitType,
+} from '../database/entities/appointment.entities.js';
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM');
 const date = z.iso.date();
@@ -101,6 +105,16 @@ const FREE_SLOTS_SQL = `
           AND tstzrange(ap.starts_at, ap.ends_at, '[)') && tstzrange(slots.starts_at, slots.ends_at, '[)'))
    ORDER BY starts_at
    LIMIT 1000`;
+
+/** One row of a doctor's day list (ids only: names come from the patients service). */
+export interface ScheduleRow {
+  id: string;
+  patientId: string;
+  startsAt: Date;
+  endsAt: Date;
+  visitType: VisitType;
+  status: AppointmentStatus;
+}
 
 @Injectable()
 export class AppointmentsService {
@@ -318,7 +332,7 @@ export class AppointmentsService {
         ORDER BY starts_at
         LIMIT 1000`,
       [doctorId, range.from, range.to],
-    ) as Promise<unknown[]>;
+    ) as Promise<ScheduleRow[]>;
   }
 
   patientAppointments(patientId: string) {

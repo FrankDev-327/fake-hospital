@@ -1,56 +1,57 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
-} from '@nestjs/common';
-import { DataSource } from 'typeorm';
-import type { EntityManager } from 'typeorm';
-import { AccessService } from '@hospital/access';
-import { AuditPublisher } from '@hospital/audit-client';
-import type { RequestMeta } from '@hospital/audit-client';
-import { PATIENT_REGISTERED, PATIENTS_TOPIC } from '@hospital/contracts';
+} from "@nestjs/common";
+import { DataSource } from "typeorm";
+import type { EntityManager } from "typeorm";
+import { AccessService } from "@hospital/access";
+import { AuditPublisher } from "@hospital/audit-client";
+import type { RequestMeta } from "@hospital/audit-client";
+import { PATIENT_REGISTERED, PATIENTS_TOPIC } from "@hospital/contracts";
 import type {
   AuthUser,
   BirthRegisterPatientRequest,
   PatientRegistered,
-} from '@hospital/contracts';
-import { BlindIndex, FieldCrypto } from '@hospital/crypto';
-import type { RecordKey } from '@hospital/crypto';
-import { uniqueViolation } from '@hospital/db';
-import { OutboxService } from '@hospital/events';
-import { Patient } from '../database/entities/patient.entity.js';
-import { PatientContact } from '../database/entities/patient-contact.entity.js';
-import { PatientRelation } from '../database/entities/patient-relation.entity.js';
-import { normalizeEmail, searchName } from './normalize.js';
+} from "@hospital/contracts";
+import { BlindIndex, FieldCrypto } from "@hospital/crypto";
+import type { RecordKey } from "@hospital/crypto";
+import { uniqueViolation } from "@hospital/db";
+import { OutboxService } from "@hospital/events";
+import { Patient } from "../database/entities/patient.entity.js";
+import { PatientContact } from "../database/entities/patient-contact.entity.js";
+import { PatientRelation } from "../database/entities/patient-relation.entity.js";
+import { normalizeEmail, searchName } from "./normalize.js";
 import type {
   AddContactBody,
   RegisterPatientBody,
   SearchPatientsQuery,
   UpdatePatientBody,
-} from './patients.schemas.js';
-import { ReplicaReads } from './replica-reads.js';
+} from "./patients.schemas.js";
+import { ReplicaReads } from "./replica-reads.js";
 
 const SEARCH_LIMIT = 20;
 const MINE_LIMIT = 300;
 
 /** Encrypted field names = the AAD bound into each ciphertext. Never rename once data exists. */
 const F = {
-  dob: 'patients.date_of_birth',
-  bornAt: 'patients.born_at',
-  oib: 'patients.oib',
-  mbo: 'patients.mbo',
-  email: 'patients.email',
-  phone: 'patients.phone',
-  address: 'patients.address',
-  contactName: 'patient_contacts.name',
-  contactPhone: 'patient_contacts.phone',
+  dob: "patients.date_of_birth",
+  bornAt: "patients.born_at",
+  oib: "patients.oib",
+  mbo: "patients.mbo",
+  email: "patients.email",
+  phone: "patients.phone",
+  address: "patients.address",
+  contactName: "patient_contacts.name",
+  contactPhone: "patient_contacts.phone",
 } as const;
 
 /** Blind index purposes (each gets its own HMAC subkey). */
 const H = {
-  oib: 'patients.oib',
-  mbo: 'patients.mbo',
-  email: 'patients.email',
+  oib: "patients.oib",
+  mbo: "patients.mbo",
+  email: "patients.email",
 } as const;
 
 /** Row shape for summaries (search, "my patients"): only what a list shows. */
@@ -66,6 +67,8 @@ interface SummaryRow {
 
 @Injectable()
 export class PatientsService {
+  private readonly logger = new Logger(PatientsService.name);
+
   constructor(
     private readonly dataSource: DataSource,
     private readonly reads: ReplicaReads,
@@ -123,10 +126,10 @@ export class PatientsService {
         });
         await this.publishRegistered(m, saved, meta.requestId);
         await this.audit.record(m, meta, {
-          action: 'create',
+          action: "create",
           actorId: actor.id,
           actorRole: actor.role,
-          entityType: 'patient',
+          entityType: "patient",
           entityId: saved.id,
           patientId: saved.id,
         });
@@ -136,18 +139,18 @@ export class PatientsService {
     } catch (error) {
       const constraint = uniqueViolation(error);
       if (
-        constraint === 'UQ_patients_oib_hash' ||
-        constraint === 'UQ_patients_mbo_hash'
+        constraint === "UQ_patients_oib_hash" ||
+        constraint === "UQ_patients_mbo_hash"
       ) {
         const existing = await this.dataSource.getRepository(Patient).findOne({
           where:
-            constraint === 'UQ_patients_oib_hash'
+            constraint === "UQ_patients_oib_hash"
               ? { oibHash: row.oibHash! }
               : { mboHash: row.mboHash! },
           select: { id: true, mrn: true },
         });
         throw new ConflictException({
-          error: 'patient_already_registered',
+          error: "patient_already_registered",
           patientId: existing?.id,
           mrn: existing?.mrn,
         });
@@ -168,7 +171,7 @@ export class PatientsService {
   async search(query: SearchPatientsQuery) {
     const rows = await this.reads.run(async (m) => {
       if (query.oib || query.mbo) {
-        const column = query.oib ? 'oib_hash' : 'mbo_hash';
+        const column = query.oib ? "oib_hash" : "mbo_hash";
         const hash = query.oib
           ? this.blind.hash(H.oib, query.oib)
           : this.blind.hash(H.mbo, query.mbo!);
@@ -193,7 +196,7 @@ export class PatientsService {
 
   /** Doctor/nurse: the patients they may see right now (shared access rule). */
   async mine(user: AuthUser) {
-    const scope = this.access.scope(user, 'p.id', 2);
+    const scope = this.access.scope(user, "p.id", 2);
     if (!scope) return { items: [] };
     const rows = await this.reads.run(
       async (m) =>
@@ -220,7 +223,7 @@ export class PatientsService {
       (await this.reads.primary((m) =>
         m.findOneBy(Patient, { id: patientId }),
       ));
-    if (!patient) throw new NotFoundException({ error: 'patient_not_found' });
+    if (!patient) throw new NotFoundException({ error: "patient_not_found" });
     return this.toView(patient, await this.crypto.recordKey(patient.dekEnc));
   }
 
@@ -238,12 +241,12 @@ export class PatientsService {
       const { patient, key } = await this.dataSource.transaction(async (m) => {
         const p = await m.findOne(Patient, {
           where: { id: patientId },
-          lock: { mode: 'pessimistic_write' },
+          lock: { mode: "pessimistic_write" },
         });
-        if (!p) throw new NotFoundException({ error: 'patient_not_found' });
+        if (!p) throw new NotFoundException({ error: "patient_not_found" });
         if (p.version !== version) {
           throw new ConflictException({
-            error: 'stale_version',
+            error: "stale_version",
             currentVersion: p.version,
           });
         }
@@ -251,10 +254,10 @@ export class PatientsService {
         this.apply(p, changes, k);
         const saved = await m.save(p); // bumps version
         await this.audit.record(m, meta, {
-          action: 'update',
+          action: "update",
           actorId: actor.id,
           actorRole: actor.role,
-          entityType: 'patient',
+          entityType: "patient",
           entityId: p.id,
           patientId: p.id,
           metadata: { fields: Object.keys(changes) },
@@ -264,13 +267,13 @@ export class PatientsService {
       return this.toView(patient, key);
     } catch (error) {
       const constraint = uniqueViolation(error);
-      if (constraint === 'UQ_patients_oib_hash')
+      if (constraint === "UQ_patients_oib_hash")
         throw new ConflictException({
-          error: 'oib_belongs_to_another_patient',
+          error: "oib_belongs_to_another_patient",
         });
-      if (constraint === 'UQ_patients_mbo_hash')
+      if (constraint === "UQ_patients_mbo_hash")
         throw new ConflictException({
-          error: 'mbo_belongs_to_another_patient',
+          error: "mbo_belongs_to_another_patient",
         });
       throw error;
     }
@@ -291,7 +294,7 @@ export class PatientsService {
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     if (await m.existsBy(Patient, { id: r.babyPatientId })) return { ok: true };
     const mother = await m.findOneBy(Patient, { id: r.motherPatientId });
-    if (!mother) return { ok: false, reason: 'mother_not_found' };
+    if (!mother) return { ok: false, reason: "mother_not_found" };
 
     const key = await this.crypto.newRecordKey();
     const bornAt = new Date(r.bornAt);
@@ -310,7 +313,7 @@ export class PatientsService {
     await m.insert(PatientRelation, {
       patientId: r.babyPatientId,
       relatedPatientId: mother.id,
-      kind: 'mother',
+      kind: "mother",
       createdBy: r.requestedBy,
     });
     const baby = await m.findOneByOrFail(Patient, { id: r.babyPatientId });
@@ -319,14 +322,14 @@ export class PatientsService {
       m,
       { ip: null, userAgent: null, requestId },
       {
-        action: 'create',
+        action: "create",
         actorId: r.requestedBy,
         actorRole: null,
-        entityType: 'patient',
+        entityType: "patient",
         entityId: baby.id,
         patientId: baby.id,
         metadata: {
-          via: 'birth',
+          via: "birth",
           motherId: mother.id,
           birthOrder: r.birthOrder,
         },
@@ -352,7 +355,7 @@ export class PatientsService {
         ORDER BY relation, mrn`,
       [patientId],
     )) as {
-      relation: 'mother' | 'child';
+      relation: "mother" | "child";
       id: string;
       mrn: string;
       first_name: string | null;
@@ -379,7 +382,7 @@ export class PatientsService {
   ) {
     return this.dataSource.transaction(async (m) => {
       const p = await m.findOneBy(Patient, { id: patientId });
-      if (!p) throw new NotFoundException({ error: 'patient_not_found' });
+      if (!p) throw new NotFoundException({ error: "patient_not_found" });
       const key = await this.crypto.recordKey(p.dekEnc);
       const { identifiers } = await m.insert(PatientContact, {
         patientId,
@@ -390,10 +393,10 @@ export class PatientsService {
       });
       const contactId = identifiers[0].id as string;
       await this.audit.record(m, meta, {
-        action: 'create',
+        action: "create",
         actorId: actor.id,
         actorRole: actor.role,
-        entityType: 'patient_contact',
+        entityType: "patient_contact",
         entityId: contactId,
         patientId,
       });
@@ -411,11 +414,11 @@ export class PatientsService {
       where: { id: patientId },
       select: { id: true, dekEnc: true },
     });
-    if (!p) throw new NotFoundException({ error: 'patient_not_found' });
+    if (!p) throw new NotFoundException({ error: "patient_not_found" });
     const key = await this.crypto.recordKey(p.dekEnc);
     const contacts = await this.dataSource
       .getRepository(PatientContact)
-      .find({ where: { patientId }, order: { createdAt: 'ASC' } });
+      .find({ where: { patientId }, order: { createdAt: "ASC" } });
     return {
       items: contacts.map((c) => ({
         id: c.id,
@@ -430,13 +433,13 @@ export class PatientsService {
 
   private apply(
     p: Patient,
-    c: Omit<UpdatePatientBody, 'version'>,
+    c: Omit<UpdatePatientBody, "version">,
     key: RecordKey,
   ) {
     if (c.firstName !== undefined) p.firstName = c.firstName;
     if (c.lastName !== undefined) p.lastName = c.lastName;
     if (c.firstName !== undefined || c.lastName !== undefined)
-      p.searchName = searchName(p.firstName ?? '', p.lastName);
+      p.searchName = searchName(p.firstName ?? "", p.lastName);
     if (c.dateOfBirth !== undefined)
       p.dateOfBirthEnc = this.crypto.encrypt(key, F.dob, c.dateOfBirth);
     if (c.sex !== undefined) p.sex = c.sex;
@@ -458,6 +461,137 @@ export class PatientsService {
     if (c.address !== undefined)
       p.addressEnc = this.crypto.encryptOptional(key, F.address, c.address);
     if (c.bloodType !== undefined) p.bloodType = c.bloodType;
+  }
+
+  // ---------- internal routes (other services) ----------
+
+  /** Appointment reminders: the patient's email address only. Field name 'patients.email'. */
+  async contactEmail(patientId: string) {
+    try {
+      const p = await this.dataSource.getRepository(Patient).findOne({
+        where: { id: patientId },
+        select: { id: true, dekEnc: true, emailEnc: true },
+      });
+      if (!p) return { found: false, email: null };
+      if (!p.emailEnc) return { found: true, email: null };
+      const key = await this.crypto.recordKey(p.dekEnc);
+      return {
+        found: true,
+        email: this.crypto.decrypt(key, "patients.email", p.emailEnc),
+      };
+    } catch (error) {
+      // no patient data in logs: the method name and the error only
+      this.logger.error(
+        `contactEmail failed: ${(error as Error).message}`,
+        (error as Error).stack,
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Email intake: how many patients use this address (blind index); if exactly one, its id and
+   * the email_documents consent. Nothing else.
+   */
+  async matchSender(email: string) {
+    try {
+      const hash = this.blind.hash("patients.email", normalizeEmail(email));
+      const rows = (await this.dataSource.query(
+        `SELECT p.id,
+                EXISTS (SELECT 1 FROM consents c
+                         WHERE c.patient_id = p.id AND c.type = 'email_documents' AND c.revoked_at IS NULL) AS consent
+           FROM patients p
+          WHERE p.email_hash = $1
+          LIMIT 5`,
+        [hash],
+      )) as { id: string; consent: boolean }[];
+      if (rows.length !== 1) return { matches: rows.length };
+      return {
+        matches: 1,
+        patientId: rows[0].id,
+        emailDocumentsConsent: rows[0].consent,
+      };
+    } catch (error) {
+      // no patient data in logs: the method name and the error only
+      this.logger.error(
+        `matchSender failed: ${(error as Error).message}`,
+        (error as Error).stack,
+      );
+      throw error;
+    }
+  }
+
+  /** Downtime snapshot: name, date of birth, MRN of the admitted patients. */
+  async downtimeSummary(patientIds: string[]) {
+    try {
+      if (!patientIds.length) return [];
+      const rows = await this.dataSource.getRepository(Patient).find({
+        where: patientIds.map((id) => ({ id })),
+        select: {
+          id: true,
+          mrn: true,
+          firstName: true,
+          lastName: true,
+          dekEnc: true,
+          dateOfBirthEnc: true,
+        },
+      });
+      return Promise.all(
+        rows.map(async (p) => ({
+          patientId: p.id,
+          mrn: p.mrn,
+          firstName: p.firstName,
+          lastName: p.lastName,
+          dateOfBirth: this.crypto.decrypt(
+            await this.crypto.recordKey(p.dekEnc),
+            "patients.date_of_birth",
+            p.dateOfBirthEnc,
+          ),
+        })),
+      );
+    } catch (error) {
+      // no patient data in logs: the method name and the error only
+      this.logger.error(
+        `downtimeSummary failed: ${(error as Error).message}`,
+        (error as Error).stack,
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Doctor's schedule (admissions, internal route): MRN and names only (plain text here, nothing
+   * to decrypt), no date of birth, no OIB. Missing ids are left out. On a replica: a name a few
+   * ms old is fine for a list. firstName is null for a newborn without a name yet.
+   */
+  async cards(patientIds: string[]) {
+    try {
+      const ids = [...new Set(patientIds)];
+      if (!ids.length) return [];
+      return this.reads.run(
+        (m) =>
+          m.query(
+            `SELECT id AS "patientId", mrn, first_name AS "firstName", last_name AS "lastName"
+               FROM patients
+              WHERE id = ANY($1::uuid[])`,
+            [ids],
+          ) as Promise<
+            {
+              patientId: string;
+              mrn: string;
+              firstName: string | null;
+              lastName: string;
+            }[]
+          >,
+      );
+    } catch (error) {
+      // no patient data in logs: the method name and the error only
+      this.logger.error(
+        `cards failed: ${(error as Error).message}`,
+        (error as Error).stack,
+      );
+      throw error;
+    }
   }
 
   private publishRegistered(
@@ -519,9 +653,9 @@ export class PatientsService {
 
 /** The calendar date in Zagreb (a baby born at 00:30 local time is born "today", not yesterday in UTC). */
 const zagrebDate = (d: Date): string =>
-  new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/Zagreb',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Zagreb",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
   }).format(d);

@@ -8,14 +8,17 @@ import type { EntityManager } from 'typeorm';
 import { z } from 'zod';
 import { AuditPublisher } from '@hospital/audit-client';
 import type { RequestMeta } from '@hospital/audit-client';
-import type { AuthUser } from '@hospital/contracts';
+import { DOSE_RECORDED, DOSE_STATS_TOPIC } from '@hospital/contracts';
+import type { AuthUser, DoseRecorded } from '@hospital/contracts';
 import { ChartKeys } from '@hospital/crypto';
 import type { RecordKey } from '@hospital/crypto';
 import { uniqueViolation, uuidv7 } from '@hospital/db';
+import { OutboxService } from '@hospital/events';
 import {
   MedicationAdministration,
   ADMINISTRATION_STATUSES,
 } from '../database/entities/medication-administration.entity.js';
+import { Medication } from '../database/entities/medication.entity.js';
 import { Prescription } from '../database/entities/prescription.entity.js';
 import { doses } from '../metrics.js';
 
@@ -82,6 +85,7 @@ export class AdministrationsService {
     private readonly dataSource: DataSource,
     private readonly keys: ChartKeys,
     private readonly audit: AuditPublisher,
+    private readonly outbox: OutboxService,
   ) {}
 
   async record(
@@ -140,6 +144,7 @@ export class AdministrationsService {
           idempotencyKey: input.idempotencyKey,
         });
         doses.inc({ status: input.status });
+        await this.publishDoseFact(m, id, p.medicationId, input.status, at);
         await this.audit.record(m, meta, {
           action: `dose_${input.status}`,
           actorId: actor.id,
@@ -175,6 +180,34 @@ export class AdministrationsService {
       }
       throw error;
     }
+  }
+
+  /**
+   * De-identified fact for reporting (doses per day, most given drugs): which catalog drug
+   * and what happened, in the same transaction as the dose. No patient, amount, note or nurse.
+   */
+  private async publishDoseFact(
+    m: EntityManager,
+    administrationId: string,
+    medicationId: string,
+    status: DoseRecorded['status'],
+    at: Date,
+  ) {
+    const drug = await m.findOneByOrFail(Medication, { id: medicationId });
+    const fact: DoseRecorded = {
+      administrationId,
+      medicationId,
+      medicationName: drug.name,
+      atcCode: drug.atcCode,
+      status,
+      administeredAt: at.toISOString(),
+    };
+    await this.outbox.add(m, {
+      topic: DOSE_STATS_TOPIC,
+      key: administrationId,
+      type: DOSE_RECORDED,
+      payload: fact as unknown as Record<string, unknown>,
+    });
   }
 
   async list(patientId: string, prescriptionId: string) {

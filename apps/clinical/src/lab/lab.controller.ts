@@ -36,6 +36,17 @@ const WorklistQuery = z.object({
 });
 type WorklistQuery = z.infer<typeof WorklistQuery>;
 
+/** The lab test catalog: same for every logged-in user (no patient data, no role check). */
+@Controller('lab-tests')
+export class LabTestsController {
+  constructor(private readonly lab: LabService) {}
+
+  @Get()
+  list() {
+    return this.lab.catalog();
+  }
+}
+
 /** The treating team's side: order, collect on the ward, read, acknowledge criticals. */
 @Controller('patients/:patientId')
 export class PatientLabController {

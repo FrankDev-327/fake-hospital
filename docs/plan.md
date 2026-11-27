@@ -268,3 +268,13 @@ Decisions:
 - Apgar 1/5/10 min, weight and length are vitals of the baby's visit (encrypted, never edited, like every reading). Gestational age and delivery mode are not modelled yet.
 
 Not done: NICU flows, a midwife role, abduction / wristband alarms, stillbirth and neonatal death, frontend screens.
+
+## Frontend gaps (2026-11-27, written + built, NOT run)
+
+From `fe-fake-hospital/docs/plan.md` section 7:
+- identity: `GET /staff/doctors` (receptionist, admin, nurse, doctor) and `GET /staff/nurses` (nurse, doctor): active staff cards, sorted by name.
+- admissions: `GET /doctors/:id/appointments` items carry `patient: { mrn, firstName, lastName }` from patients' new `POST /internal/patients/cards` (service token `ADMISSIONS_SERVICE_TOKEN`). Patients down = list without names, `patientNamesAvailable: false`.
+- clinical: `GET /lab-tests` (catalog, limits as numbers).
+- reporting: `GET /reports/trends?from&to&ward=` and `GET /reports/medication?from&to`. New de-identified facts (no patient ids): `dose.recorded` (medication), `birth.recorded` (admissions, keyed by the baby's admission), `admission.age_group.recorded` (patients decrypts the DOB and sends only the group), `patient.registered` counted by event id. Migration `TrendFacts`. Admissions from before this have no age group (`ageGroupUnknown`).
+- live: `bed.changed { wardId }` published by admissions for every ward an admission change touched; `GET /stream?wards=<id>,...` forwards it (and `ward.changed`) to ward boards.
+- Checked: all apps build; reporting migration + drift check and the trends/medication SQL tested on Postgres 16 with sample facts. Not run end to end (Docker).

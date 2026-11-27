@@ -7,9 +7,13 @@ import {
   ADMISSIONS_TOPIC,
   ALLERGIES_TOPIC,
   APPOINTMENTS_TOPIC,
+  BED_CHANGED,
+  BEDS_TOPIC,
   BIRTHS_TOPIC,
   ENCOUNTERS_TOPIC,
   LAB_TOPIC,
+  WARD_CHANGED,
+  WARDS_TOPIC,
 } from '@hospital/contracts';
 import type { AuthUser } from '@hospital/contracts';
 import { BroadcastConsumer } from '@hospital/events';
@@ -29,6 +33,8 @@ interface Client {
   res: Response;
   /** patients on this screen (already access-checked when the stream opened) */
   patients: Set<string>;
+  /** ward boards on this screen (roles that may see boards only) */
+  wards: Set<string>;
 }
 
 /**
@@ -45,6 +51,9 @@ interface Client {
  *     patient list changed"): a newborn appears on the delivery team's screens at once
  *   - delivery.changed: screens following the mother (labor started, baby born)
  *   - appointment.changed: the doctor concerned + every open reception screen
+ *   - bed.changed (admit, move, discharge, cot) and ward.changed (bed in/out of service):
+ *     { type: 'bed.changed', wardId } to screens following that ward's board. Ward id only:
+ *     the board reloads and shows names only to those who may see them.
  */
 @Injectable()
 export class LiveHub implements OnModuleInit, OnApplicationShutdown {
@@ -74,6 +83,8 @@ export class LiveHub implements OnModuleInit, OnApplicationShutdown {
         ACCESS_TOPIC,
         APPOINTMENTS_TOPIC,
         BIRTHS_TOPIC,
+        BEDS_TOPIC,
+        WARDS_TOPIC,
       ],
       (event) => void this.route(event),
     );
@@ -107,6 +118,15 @@ export class LiveHub implements OnModuleInit, OnApplicationShutdown {
       this.toUsers((c) => c.user.id === p.nurseId, {
         type: 'my_patients.changed',
       });
+      return;
+    }
+    if (event.type === BED_CHANGED || event.type === WARD_CHANGED) {
+      const wardId = typeof p.wardId === 'string' ? p.wardId : null;
+      if (wardId)
+        this.toUsers((c) => c.wards.has(wardId), {
+          type: BED_CHANGED,
+          wardId,
+        });
       return;
     }
     if (event.type === 'appointment.changed') {

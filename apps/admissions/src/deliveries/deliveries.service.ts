@@ -13,7 +13,9 @@ import type { RequestMeta } from '@hospital/audit-client';
 import {
   BIRTH_GRANT_ACCESS_REQUESTED,
   BIRTH_OPEN_ENCOUNTER_REQUESTED,
+  BIRTH_RECORDED,
   BIRTH_REGISTER_PATIENT_REQUESTED,
+  BIRTH_STATS_TOPIC,
   BIRTH_STEPS,
   BIRTHS_TOPIC,
   DELIVERY_CHANGED,
@@ -22,6 +24,7 @@ import type {
   AuthUser,
   BirthGrantAccessRequest,
   BirthOpenEncounterRequest,
+  BirthRecorded,
   BirthRegisterPatientRequest,
   BirthStep,
   DeliveryChanged,
@@ -328,6 +331,18 @@ export class DeliveriesService {
         }
 
         const birth = await m.findOneByOrFail(Birth, { babyPatientId });
+        // de-identified fact for reporting (births by sex): the baby's admission, not the baby
+        const fact: BirthRecorded = {
+          admissionId: babyAdmissionId,
+          sex: birth.sex,
+          bornAt: birth.bornAt.toISOString(),
+        };
+        await this.outbox.add(m, {
+          topic: BIRTH_STATS_TOPIC,
+          key: babyAdmissionId,
+          type: BIRTH_RECORDED,
+          payload: fact as unknown as Record<string, unknown>,
+        });
         for (const step of BIRTH_STEPS)
           await this.sendStep(m, step, birth, d.motherPatientId);
 

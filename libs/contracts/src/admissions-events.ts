@@ -36,6 +36,20 @@ export interface WardChanged {
 }
 
 /**
+ * "Something changed in this ward's beds" (admit, move, discharge, a baby in a cot): ward id
+ * ONLY, no bed, no patient. The live service pushes it to every open ward board of that ward,
+ * which then reloads through the normal API (and its rules on who sees which names). Plain
+ * topic (a signal, not state), keyed by wardId. Beds put in or out of service already show up
+ * as ward.changed on the wards topic.
+ */
+export const BEDS_TOPIC = 'admissions.beds';
+export const BED_CHANGED = 'bed.changed';
+
+export interface BedChanged {
+  wardId: string;
+}
+
+/**
  * Discharge saga, ORCHESTRATED by admissions, one step at a time, keyed by admissionId (one
  * partition per saga = in order):
  *

@@ -273,8 +273,9 @@ services:
       KMS_KEY_ID: alias/fake-hospital-patients
       KMS_ENDPOINT: http://floci:4566
       BLIND_INDEX_KEY_ENC_FILE: /run/keys/patients-blind-index.b64
-      # who may call internal routes (email intake asks 'whose email is this?')
-      INTERNAL_TOKENS: documents=${DOCUMENTS_SERVICE_TOKEN:?set it in .env}
+      # who may call internal routes (email intake asks 'whose email is this?',
+      # admissions asks for the names on a doctor's schedule)
+      INTERNAL_TOKENS: documents=${DOCUMENTS_SERVICE_TOKEN:?set it in .env},admissions=${ADMISSIONS_SERVICE_TOKEN:?set it in .env}
     volumes:
       - kms-bootstrap:/run/keys:ro
     deploy:
@@ -462,6 +463,9 @@ services:
       JWKS_URL: http://identity:3000/.well-known/jwks.json
       # downtime snapshot: documents reads through internal routes
       INTERNAL_TOKENS: documents=${DOCUMENTS_SERVICE_TOKEN:?set it in .env}
+      # names on a doctor's schedule (without patients the schedule still opens, without names)
+      PATIENTS_URL: http://patients:3000
+      SERVICE_TOKEN: ${ADMISSIONS_SERVICE_TOKEN:?set it in .env}
     deploy:
       replicas: 2
     depends_on:

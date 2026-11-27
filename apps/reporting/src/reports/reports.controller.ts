@@ -3,7 +3,11 @@ import { z } from 'zod';
 import { CurrentUser, Roles } from '@hospital/auth';
 import type { AuthUser } from '@hospital/contracts';
 import { ZodPipe } from '@hospital/http';
-import { PeriodQuery, ReportsService } from './reports.service.js';
+import {
+  PeriodQuery,
+  ReportsService,
+  TrendsQuery,
+} from './reports.service.js';
 
 const AppointmentsQuery = z.intersection(
   PeriodQuery,
@@ -14,7 +18,7 @@ type AppointmentsQuery = z.infer<typeof AppointmentsQuery>;
 /**
  * Hospital reports. No patient data in any of them (the read model has none).
  *   occupancy: the care teams and admin (bed planning)
- *   flow, diagnoses, critical results: doctors and admin (management, quality)
+ *   flow, diagnoses, critical results, trends, top medicines: doctors and admin
  *   appointments: admin for every doctor, a doctor only for themself
  */
 @Controller('reports')
@@ -48,6 +52,20 @@ export class ReportsController {
   @Get('diagnoses')
   diagnoses(@Query(new ZodPipe(PeriodQuery)) q: PeriodQuery) {
     return this.reports.diagnoses(q);
+  }
+
+  /** Per-day numbers for the dashboard charts, optional ?ward=<code>. */
+  @Roles('admin', 'doctor')
+  @Get('trends')
+  trends(@Query(new ZodPipe(TrendsQuery)) q: TrendsQuery) {
+    return this.reports.trends(q);
+  }
+
+  /** Top 10 drugs by doses given in the period. */
+  @Roles('admin', 'doctor')
+  @Get('medication')
+  medication(@Query(new ZodPipe(PeriodQuery)) q: PeriodQuery) {
+    return this.reports.topMedication(q);
   }
 
   @Roles('admin', 'doctor')

@@ -33,6 +33,23 @@ export class StaffController {
   }
 
   /**
+   * Active doctors (cards only). The front desk picks a doctor to see and book their schedule;
+   * nurses and doctors pick one for a newborn's primary doctor. Declared before ':id'.
+   */
+  @Roles('receptionist', 'admin', 'nurse', 'doctor')
+  @Get('doctors')
+  doctors() {
+    return this.staff.directory('doctor');
+  }
+
+  /** Active nurses (cards only), for the birth form's "who helped" list. */
+  @Roles('nurse', 'doctor')
+  @Get('nurses')
+  nurses() {
+    return this.staff.directory('nurse');
+  }
+
+  /**
    * Staff card for any logged-in staff: who wrote, prescribed or signed something (names on
    * screens and printed documents). Name, role, department, license only: no email, no login data.
    */

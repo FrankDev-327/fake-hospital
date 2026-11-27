@@ -119,10 +119,75 @@ export class DiagnosisFact {
   diagnosedAt: Date;
 }
 
+/** A patient was registered (patient.registered). Keyed by the EVENT id: no patient id, no MRN. */
+@Entity('registration_facts')
+@Index('IDX_registration_facts_time', ['registeredAt'])
+export class RegistrationFact {
+  @PrimaryColumn('uuid')
+  eventId: string;
+
+  @Column('timestamptz')
+  registeredAt: Date;
+}
+
+/** A baby born here: the baby's admission id, sex, time. NOT the baby or the mother. */
+@Entity('birth_facts')
+@Index('IDX_birth_facts_time', ['bornAt'])
+export class BirthFact {
+  @PrimaryColumn('uuid')
+  admissionId: string;
+
+  @Column('text')
+  sex: string;
+
+  @Column('timestamptz')
+  bornAt: Date;
+}
+
+/** A dose given/skipped/refused: which catalog drug and when. NOT who got it, NOT the amount. */
+@Entity('dose_facts')
+@Index('IDX_dose_facts_time', ['administeredAt'])
+export class DoseFact {
+  @PrimaryColumn('uuid')
+  administrationId: string;
+
+  @Column('uuid')
+  medicationId: string;
+
+  @Column('text')
+  medicationName: string;
+
+  @Column('text')
+  atcCode: string;
+
+  @Column('text')
+  status: string;
+
+  @Column('timestamptz')
+  administeredAt: Date;
+}
+
+/**
+ * Age GROUP of the patient at admission (from patients, or '0-1' from a birth). A separate
+ * table because it can arrive before or after the admission's own facts.
+ */
+@Entity('admission_age_facts')
+export class AdmissionAgeFact {
+  @PrimaryColumn('uuid')
+  admissionId: string;
+
+  @Column('text')
+  ageGroup: string;
+}
+
 export const FACT_ENTITIES = [
   WardFact,
   AdmissionFact,
   AppointmentFact,
   CriticalResultFact,
   DiagnosisFact,
+  RegistrationFact,
+  BirthFact,
+  DoseFact,
+  AdmissionAgeFact,
 ];

@@ -33,6 +33,7 @@ import { BirthEncounterHandler } from './encounters/birth.handler.js';
 import { NotesController } from './notes/notes.controller.js';
 import { NotesService } from './notes/notes.service.js';
 import {
+  LabTestsController,
   LabWorkController,
   PatientLabController,
 } from './lab/lab.controller.js';
@@ -76,6 +77,7 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     VitalsController,
     PatientLabController,
     LabWorkController,
+    LabTestsController,
   ],
   providers: [
     ChartKeys,

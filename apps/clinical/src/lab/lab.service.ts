@@ -107,6 +107,27 @@ export class LabService {
     private readonly audit: AuditPublisher,
   ) {}
 
+  /**
+   * The test catalog (LOINC code, name, unit, reference and critical limits) for the order
+   * form, test names on every list and the live High/Low/Critical preview while typing results.
+   * No patient data. Limits as numbers (pg returns numeric as strings).
+   */
+  async catalog() {
+    const n = (v: string | null) => (v === null ? null : Number(v));
+    const tests = await this.dataSource
+      .getRepository(LabTest)
+      .find({ order: { name: 'ASC' } });
+    return tests.map((t) => ({
+      code: t.code,
+      name: t.name,
+      unit: t.unit,
+      refLow: n(t.refLow),
+      refHigh: n(t.refHigh),
+      criticalLow: n(t.criticalLow),
+      criticalHigh: n(t.criticalHigh),
+    }));
+  }
+
   // ---------- doctor / nurse ----------
 
   async order(

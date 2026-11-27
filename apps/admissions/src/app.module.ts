@@ -6,6 +6,8 @@ import { AuthModule } from '@hospital/auth';
 import {
   ADMISSIONS_TOPIC,
   APPOINTMENTS_TOPIC,
+  BEDS_TOPIC,
+  BIRTH_STATS_TOPIC,
   BIRTHS_TOPIC,
   DISCHARGE_TOPIC,
   WARDS_TOPIC,
@@ -21,6 +23,7 @@ import { AdmissionsService } from './admissions/admissions.service.js';
 import { AppointmentsController } from './appointments/appointments.controller.js';
 import { AppointmentsService } from './appointments/appointments.service.js';
 import { SchedulingCopiesProjection } from './appointments/copies.projection.js';
+import { PatientCardsClient } from './appointments/patient-cards.client.js';
 import { BirthSaga } from './deliveries/birth.saga.js';
 import { DeliveriesController } from './deliveries/deliveries.controller.js';
 import { DeliveriesService } from './deliveries/deliveries.service.js';
@@ -49,7 +52,11 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
         { name: DISCHARGE_TOPIC },
         { name: APPOINTMENTS_TOPIC, compacted: true },
         { name: WARDS_TOPIC, compacted: true },
+        // "ward X's beds changed" signals for live ward boards (not state: plain topic)
+        { name: BEDS_TOPIC },
         { name: BIRTHS_TOPIC },
+        // de-identified birth facts for reporting (one per baby, kept)
+        { name: BIRTH_STATS_TOPIC, compacted: true },
       ],
     }),
     AccessModule,
@@ -72,6 +79,7 @@ if (!jwksUrl) throw new Error('JWKS_URL is not set (identity public keys)');
     BirthSaga,
     AppointmentsService,
     SchedulingCopiesProjection,
+    PatientCardsClient,
   ],
 })
 export class AppModule {}

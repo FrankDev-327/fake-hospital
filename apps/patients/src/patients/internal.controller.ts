@@ -1,29 +1,39 @@
 import { Body, Controller, HttpCode, Post } from '@nestjs/common';
-import { DataSource } from 'typeorm';
 import { z } from 'zod';
 import { Internal } from '@hospital/auth';
-import { BlindIndex, FieldCrypto } from '@hospital/crypto';
-import { Patient } from '../database/entities/patient.entity.js';
 import { ZodPipe } from '@hospital/http';
-import { normalizeEmail } from './normalize.js';
+import { PatientsService } from './patients.service.js';
 
 const MatchSenderBody = z.object({ email: z.email().max(254) });
 const ContactBody = z.object({ patientId: z.uuid() });
 const SummaryBody = z.object({ patientIds: z.array(z.uuid()).max(3000) });
 type SummaryBody = z.infer<typeof SummaryBody>;
+const CardsBody = z.object({ patientIds: z.array(z.uuid()).max(1000) });
+type CardsBody = z.infer<typeof CardsBody>;
 type ContactBody = z.infer<typeof ContactBody>;
 type MatchSenderBody = z.infer<typeof MatchSenderBody>;
 
 /**
- * Service-to-service routes (never through the gateway, service token required).
+ * Service-to-service routes (never through the gateway, service token required). Like every
+ * controller: validates and calls the service, no queries here.
  */
 @Controller('internal/patients')
 export class PatientsInternalController {
-  constructor(
-    private readonly dataSource: DataSource,
-    private readonly blind: BlindIndex,
-    private readonly crypto: FieldCrypto,
-  ) {}
+  constructor(private readonly patients: PatientsService) {}
+
+  /**
+   * Doctor's schedule (admissions): who the booked patients are, so the front desk and the
+   * doctor can read the day list. MRN and names only (names are plain text here, nothing to
+   * decrypt), no date of birth, no OIB. Patients not found are left out. On a replica: a name
+   * a few ms old is fine for a list. firstName is null for a newborn without a name yet.
+   * The user's read of the schedule is audited by admissions, which asks on their behalf.
+   */
+  @Internal('admissions')
+  @Post('cards')
+  @HttpCode(200)
+  cards(@Body(new ZodPipe(CardsBody)) body: CardsBody) {
+    return this.patients.cards(body.patientIds);
+  }
 
   /**
    * Appointment reminders: the patient's email address, and nothing else (no name, no OIB).
@@ -32,19 +42,10 @@ export class PatientsInternalController {
   @Internal('documents')
   @Post('contact')
   @HttpCode(200)
-  async contact(@Body(new ZodPipe(ContactBody)) body: ContactBody) {
-    const p = await this.dataSource.getRepository(Patient).findOne({
-      where: { id: body.patientId },
-      select: { id: true, dekEnc: true, emailEnc: true },
-    });
-    if (!p) return { found: false, email: null };
-    if (!p.emailEnc) return { found: true, email: null };
-    const key = await this.crypto.recordKey(p.dekEnc);
-    return {
-      found: true,
-      email: this.crypto.decrypt(key, 'patients.email', p.emailEnc),
-    };
+  contact(@Body(new ZodPipe(ContactBody)) body: ContactBody) {
+    return this.patients.contactEmail(body.patientId);
   }
+
 
   /**
    * Email intake: whose email is this? Looked up through the email blind index (only patients
@@ -56,24 +57,10 @@ export class PatientsInternalController {
   @Internal('documents')
   @Post('match-sender')
   @HttpCode(200)
-  async matchSender(@Body(new ZodPipe(MatchSenderBody)) body: MatchSenderBody) {
-    const hash = this.blind.hash('patients.email', normalizeEmail(body.email));
-    const rows = (await this.dataSource.query(
-      `SELECT p.id,
-              EXISTS (SELECT 1 FROM consents c
-                       WHERE c.patient_id = p.id AND c.type = 'email_documents' AND c.revoked_at IS NULL) AS consent
-         FROM patients p
-        WHERE p.email_hash = $1
-        LIMIT 5`,
-      [hash],
-    )) as { id: string; consent: boolean }[];
-    if (rows.length !== 1) return { matches: rows.length };
-    return {
-      matches: 1,
-      patientId: rows[0].id,
-      emailDocumentsConsent: rows[0].consent,
-    };
+  matchSender(@Body(new ZodPipe(MatchSenderBody)) body: MatchSenderBody) {
+    return this.patients.matchSender(body.email);
   }
+
 
   /**
    * Downtime snapshot: who the admitted patients are (name, date of birth, MRN): what a nurse
@@ -83,31 +70,8 @@ export class PatientsInternalController {
   @Internal('documents')
   @Post('summary')
   @HttpCode(200)
-  async summary(@Body(new ZodPipe(SummaryBody)) body: SummaryBody) {
-    if (!body.patientIds.length) return [];
-    const rows = await this.dataSource.getRepository(Patient).find({
-      where: body.patientIds.map((id) => ({ id })),
-      select: {
-        id: true,
-        mrn: true,
-        firstName: true,
-        lastName: true,
-        dekEnc: true,
-        dateOfBirthEnc: true,
-      },
-    });
-    return Promise.all(
-      rows.map(async (p) => ({
-        patientId: p.id,
-        mrn: p.mrn,
-        firstName: p.firstName,
-        lastName: p.lastName,
-        dateOfBirth: this.crypto.decrypt(
-          await this.crypto.recordKey(p.dekEnc),
-          'patients.date_of_birth',
-          p.dateOfBirthEnc,
-        ),
-      })),
-    );
+  summary(@Body(new ZodPipe(SummaryBody)) body: SummaryBody) {
+    return this.patients.downtimeSummary(body.patientIds);
   }
+
 }

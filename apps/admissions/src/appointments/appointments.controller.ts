@@ -25,6 +25,7 @@ import {
   CancelBody,
   RangeQuery,
 } from './appointments.service.js';
+import { PatientCardsClient } from './patient-cards.client.js';
 
 const FRONT_DESK = new Set(['receptionist', 'admin']);
 
@@ -41,6 +42,7 @@ export class AppointmentsController {
     private readonly appointments: AppointmentsService,
     private readonly access: AccessService,
     private readonly dataSource: DataSource,
+    private readonly patientCards: PatientCardsClient,
   ) {}
 
   // ---- working hours and free slots ----
@@ -101,7 +103,19 @@ export class AppointmentsController {
     @CurrentUser() user: AuthUser,
   ) {
     await this.requireScheduleAccess(user, doctorId);
-    return { items: await this.appointments.doctorSchedule(doctorId, range) };
+    const rows = await this.appointments.doctorSchedule(doctorId, range);
+    // Names from the patients service: the front desk can't work from ids, and a doctor's
+    // first-visit patients aren't assigned to them yet, so they couldn't look them up.
+    // Who may see this list is decided above (schedule access), not by patient access.
+    const cards = await this.patientCards.cards(rows.map((r) => r.patientId));
+    return {
+      items: rows.map((r) => ({
+        ...r,
+        patient: cards?.get(r.patientId) ?? null,
+      })),
+      /** false = patients service unreachable: times are right, names are missing */
+      patientNamesAvailable: cards !== null,
+    };
   }
 
   // ---- appointments ----

@@ -7,3 +7,4 @@ export * from './clinical-events.js';
 export * from './staff-events.js';
 export * from './admissions-events.js';
 export * from './births-events.js';
+export * from './stats-events.js';
